@@ -760,11 +760,15 @@ function HomeContent() {
             byUser[r.user_id].sum += parseFloat(r.rating);
             if (r.review) byUser[r.user_id].reviews++;
           });
-          const raterIds = Object.keys(byUser);
+          // Rank first, then look up names only for the 10 shown — one lookup for
+          // every rater made the request too long and it failed (nameless rows).
+          const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const raterIds = Object.keys(byUser).filter((uid) => UUID.test(uid))
+            .sort((a, b) => byUser[b].count - byUser[a].count).slice(0, 10);
           let profiles = [];
           if (raterIds.length > 0) {
             const pRes = await sbFetch(`profiles?user_id=in.(${raterIds.join(",")})&select=user_id,handle,display_name,avatar_url`);
-            profiles = await sbJson(pRes);
+            profiles = pRes.ok ? await sbJson(pRes) : [];
           }
           if (cancelled) return;
           const profMap = {};
