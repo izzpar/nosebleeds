@@ -143,3 +143,31 @@ create policy "group_messages own delete" on public.group_messages for delete us
 -- Only signed-in users may create or join groups (the functions also check this themselves).
 revoke execute on function public.create_group(text, text), public.join_group(text) from public, anon;
 grant execute on function public.create_group(text, text), public.join_group(text) to authenticated;
+
+-- 🎯 Picks: browsers may place or change a pick only while it is pending and
+-- before its game locks, and can never write a result. Results (status, units,
+-- settled_at, result_*) are written only by the server job (/api/settle).
+-- created_at is refreshed on every change so the server can void a pick that
+-- was made after its game really started.
+create or replace function public.predictions_guard() returns trigger
+  language plpgsql set search_path = public as $$
+begin
+  if coalesce(auth.role(), '') not in ('authenticated', 'anon') then
+    return new; -- server (service role) and database admins
+  end if;
+  if tg_op = 'UPDATE' then
+    if old.status is distinct from 'pending' then raise exception 'this pick is already settled'; end if;
+    if old.locks_at is not null and now() >= old.locks_at then raise exception 'this pick is locked'; end if;
+    new.user_id := old.user_id;
+  end if;
+  new.status := 'pending';
+  new.units := null;
+  new.settled_at := null;
+  new.result_away := null;
+  new.result_home := null;
+  new.created_at := now();
+  return new;
+end $$;
+drop trigger if exists predictions_guard on public.predictions;
+create trigger predictions_guard before insert or update on public.predictions
+  for each row execute function public.predictions_guard();

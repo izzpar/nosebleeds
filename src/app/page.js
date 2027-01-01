@@ -8,6 +8,7 @@ import PullToRefresh from "@/components/PullToRefresh";
 import { fetchTennisMatches } from "@/lib/tennis";
 import { useAuth } from "@/components/AuthProvider";
 import { repScore, repTier, nextTier, tierProgress } from "@/lib/reputation";
+import { NFL_WEEKS, NFL_ROUNDS, nflSlot, nflQuery, nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import GameAlerts from "@/components/GameAlerts";
 import MyTeamsBar from "@/components/MyTeamsBar";
@@ -226,7 +227,7 @@ function Bdg({ r, size = "md" }) {
 
 async function fetchNflWeek(year, week) {
   try {
-    const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard?seasontype=2&week=${week}&dates=${year}`);
+    const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard?${nflQuery(week)}&dates=${year}`);
     const d = await r.json();
     return (d.events || []).map((e) => {
       const c = e.competitions?.[0];
@@ -356,7 +357,7 @@ function HomeContent() {
     }
   }, []);
   // Point the NFL feed at the live season + week. ESPN's bare scoreboard
-  // reports both; outside the regular season, clamp into its nearest week.
+  // reports both; playoff rounds get their own slots after week 18 (see lib/nfl).
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -368,10 +369,11 @@ function HomeContent() {
         const w = d?.week?.number;
         const lw = d?.season?.type === 2 && w >= 1 && w <= 18 ? w
           : d?.season?.type === 1 ? 1 // preseason → upcoming week 1
-          : 18; // post/offseason → final regular-season week
+          : d?.season?.type === 3 ? nflSlot(3, w) // playoffs → that round
+          : 22; // offseason → the Super Bowl
         setWeek(lw); setLiveWeek(lw);
         const allFinal = (d?.events || []).length > 0 && d.events.every((e) => e?.status?.type?.completed);
-        setNflDoneWeek(d?.season?.type === 2 ? (allFinal ? lw : lw - 1) : d?.season?.type === 1 ? 0 : 18);
+        setNflDoneWeek(d?.season?.type === 2 || d?.season?.type === 3 ? (allFinal ? lw : lw - 1) : d?.season?.type === 1 ? 0 : 22);
       } catch (e) { /* keep the guessed defaults */ }
       if (!cancelled) setNflSynced(true);
     })();
@@ -496,7 +498,7 @@ function HomeContent() {
     }
   };
 
-  const weeks = Array.from({ length: 18 }, (_, i) => i + 1);
+  const weeks = NFL_WEEKS;
   // Keep the selected week centered in its scroll row — from ~Week 11 on it
   // would otherwise sit off-screen on phones. Scrolls the row only, never the page.
   const weekRowRef = useRef(null);
@@ -510,8 +512,8 @@ function HomeContent() {
     }
   }, [week, year, sport, tab, selectedDate]);
   const nflSeasons = [liveSeason, liveSeason - 1]; // current + last season only
-  // Last season opens on its final week; the current season on the live week.
-  const pickSeason = (y) => { setYear(y); setWeek(y === liveSeason ? liveWeek : 18); };
+  // Last season opens on its Super Bowl; the current season on the live week.
+  const pickSeason = (y) => { setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
 
   useEffect(() => {
     let cancelled = false;
@@ -1387,8 +1389,8 @@ function HomeContent() {
                 </label>
                 <div ref={weekRowRef} className="flex gap-1.5 overflow-x-auto min-w-0">
                   {weeks.map((w) => (
-                    <button key={w} onClick={() => setWeek(w)} data-active={week === w} aria-label={`Week ${w}`}
-                      className={`min-w-9 h-9 px-2.5 rounded-full text-xs font-bold shrink-0 transition-all ${week === w ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-500"}`}>{w}</button>
+                    <button key={w} onClick={() => setWeek(w)} data-active={week === w} aria-label={nflWeekLabel(w, true)}
+                      className={`min-w-9 h-9 px-2.5 rounded-full text-xs font-bold shrink-0 transition-all ${week === w ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-500"}`}>{NFL_ROUNDS[w] ? NFL_ROUNDS[w].short : w}</button>
                   ))}
                 </div>
               </div>
@@ -1593,7 +1595,7 @@ function HomeContent() {
                 { key: "trending", href: "/trending", icon: "📈", label: "Trending", sub: "Most-rated games" },
                 { key: "live", href: "/live", icon: "🔴", label: "Live now", sub: "Games in progress" },
                 hasTeams && { key: "players", onClick: () => setTab("players"), icon: "🧢", label: "Players", sub: "Ratings & MVP picks" },
-                sport === "nfl" && latestRecap && { key: "recap", href: `/recap/${latestRecap.season}/${latestRecap.week}`, icon: "📰", label: `Week ${latestRecap.week} recap`, sub: tuesday ? "Just dropped" : "Best games & MVPs", hot: tuesday },
+                sport === "nfl" && latestRecap && { key: "recap", href: `/recap/${latestRecap.season}/${latestRecap.week}`, icon: "📰", label: `${nflWeekLabel(latestRecap.week, true)} recap`, sub: tuesday ? "Just dropped" : "Best games & MVPs", hot: tuesday },
                 sport !== "nfl" && hasTeams && { key: "recap", href: `/recap/${sport}/${yday}`, icon: "📰", label: "Yesterday", sub: d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + " recap" },
               ].filter(Boolean);
               return (
@@ -2042,7 +2044,7 @@ function HomeContent() {
                     ) : (
                       <>
                         <div className="text-sm font-bold text-white">{l.awayTeam && l.homeTeam ? `${l.awayTeam} ${l.awayScore} — ${l.homeTeam} ${l.homeScore}` : "Game rated"}</div>
-                        <div className="text-[11px] text-zinc-600">{isDateSport(l.sport) ? (l.season || "") : `Wk ${l.week || "?"} · ${l.season || ""}`}</div>
+                        <div className="text-[11px] text-zinc-600">{isDateSport(l.sport) ? (l.season || "") : `${nflWeekLabel(l.week)} · ${l.season || ""}`}</div>
                       </>
                     )}
                     <div className="flex gap-2 mt-1 flex-wrap">
@@ -2292,7 +2294,7 @@ function HomeContent() {
                             <div className="flex items-center justify-between p-2 rounded-lg hover:bg-zinc-800 transition-colors">
                               <div>
                                 <div className="text-xs font-bold text-white">{gm.away_team} {gm.away_score} — {gm.home_team} {gm.home_score}</div>
-                                <div className="text-[11px] text-zinc-600">Wk {gm.week || "?"} · {gm.season}</div>
+                                <div className="text-[11px] text-zinc-600">{nflWeekLabel(gm.week)} · {gm.season}</div>
                               </div>
                               <button onClick={async (e) => {
                                 e.preventDefault();
@@ -2579,7 +2581,7 @@ function HomeContent() {
                   <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                     <div className="flex-1">
                       <div className="text-sm font-bold text-white">{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</div>
-                      <div className="text-[11px] text-zinc-500">Wk {l.week || "?"} · {l.season || "?"}</div>
+                      <div className="text-[11px] text-zinc-500">{nflWeekLabel(l.week)} · {l.season || "?"}</div>
                       {l.review && <div className="text-xs text-zinc-400 italic mt-1 line-clamp-2">&quot;{l.review}&quot;</div>}
                     </div>
                     <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(l.rating) }}>{l.rating}</div>

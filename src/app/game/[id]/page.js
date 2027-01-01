@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, use } from "react";
+import { nflSlot, nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import HighlightsCard from "@/components/HighlightsCard";
 import PlayerGrades from "@/components/PlayerGrades";
@@ -454,7 +455,7 @@ async function fetchGameForSport(id, sport) {
       venueCity: d.gameInfo?.venue?.address?.city || "",
       venueState: d.gameInfo?.venue?.address?.state || "",
       attendance: d.gameInfo?.attendance,
-      week: d.header?.week || 0, season: d.header?.season?.year || new Date().getFullYear(),
+      week: sport === "nfl" ? nflSlot(d.header?.season?.type, d.header?.week || 0) : (d.header?.week || 0), season: d.header?.season?.year || new Date().getFullYear(),
       net: c.broadcasts?.[0]?.names?.[0] || "",
       home: {
         name: ho.team?.displayName || "", nick: ho.team?.name || "", abbr: ho.team?.abbreviation || "",
@@ -1149,7 +1150,7 @@ export default function GamePage({ params }) {
   const leagueLabel = { nfl: "NFL", mlb: "MLB", nba: "NBA", nhl: "NHL" }[sport] || "";
   const highlightsHref = `/api/highlights?${new URLSearchParams({
     sport,
-    q: sport === "nfl" ? `${a.name} vs ${h.name} Week ${g.week} ${g.season} highlights NFL` : `${a.name} vs ${h.name} ${g.season} highlights ${leagueLabel}`,
+    q: sport === "nfl" ? `${a.name} vs ${h.name} ${nflWeekLabel(g.week, true)} ${g.season} highlights NFL` : `${a.name} vs ${h.name} ${g.season} highlights ${leagueLabel}`,
     teams: `${a.nick},${h.nick}`,
     start: g.date || "",
   })}`;
@@ -1379,7 +1380,7 @@ export default function GamePage({ params }) {
     setCardBusy(true);
     try {
       const { blob, dataUrl } = await makeRatingCard({
-        title: sport === "nfl" ? `NFL · Week ${g.week} · ${g.season}` : `${leagueLabel} · ${g.season}`,
+        title: sport === "nfl" ? `NFL · ${nflWeekLabel(g.week, true)} · ${g.season}` : `${leagueLabel} · ${g.season}`,
         leftLabel: a.abbr, leftScore: g.isPre ? null : a.score, leftColor: a.color,
         rightLabel: h.abbr, rightScore: g.isPre ? null : h.score, rightColor: h.color,
         rating, ratingLabel: ratingLabel(rating),
@@ -1403,7 +1404,7 @@ export default function GamePage({ params }) {
       <div className="sticky top-0 z-50 backdrop-blur-xl border-b border-zinc-800 bg-[#09090b]/90">
         <div className="max-w-2xl mx-auto px-4 py-3 flex items-center gap-3">
           <Link href="/?tab=games" className="text-zinc-400 hover:text-white text-sm font-medium">← Back</Link>
-          <h1 className="text-sm font-bold text-white flex-1 text-center">{a.abbr} vs {h.abbr}{sport === "nfl" ? ` · Wk ${g.week}` : ""}</h1>
+          <h1 className="text-sm font-bold text-white flex-1 text-center">{a.abbr} vs {h.abbr}{sport === "nfl" ? ` · ${nflWeekLabel(g.week)}` : ""}</h1>
           <div className="w-12" />
         </div>
       </div>
@@ -1414,7 +1415,7 @@ export default function GamePage({ params }) {
           <div className="h-1" style={{ background: `linear-gradient(90deg, ${a.color}, ${h.color})` }} />
           <div className="p-5">
             <div className="text-center text-[11px] font-semibold text-zinc-500 tracking-widest uppercase mb-1">
-              {sport === "nfl" ? `Week ${g.week} · ` : ""}{g.net ? `${g.net} · ` : ""}{new Date(g.date).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" })}
+              {sport === "nfl" ? `${nflWeekLabel(g.week, true)} · ` : ""}{g.net ? `${g.net} · ` : ""}{new Date(g.date).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" })}
             </div>
             {g.venue && <div className="text-center text-[11px] text-zinc-600 mb-4">{g.venue}</div>}
             <div className="flex items-center justify-center gap-4">
@@ -1534,7 +1535,7 @@ export default function GamePage({ params }) {
         {/* Highlights — finished games, right under the actions */}
         {g.isFinal && (
           <HighlightsCard href={highlightsHref} title="Watch Highlights"
-            subtitle={`${a.abbr} vs ${h.abbr}${sport === "nfl" ? ` · Week ${g.week}` : ""} · YouTube`} />
+            subtitle={`${a.abbr} vs ${h.abbr}${sport === "nfl" ? ` · ${nflWeekLabel(g.week, true)}` : ""} · YouTube`} />
         )}
 
         {/* Upcoming: community hype, once anyone has set theirs */}
@@ -2376,7 +2377,7 @@ export default function GamePage({ params }) {
             <div className="sticky top-0 z-10 bg-zinc-950 px-5 pt-4 pb-3 border-b border-zinc-800 flex items-center justify-between">
               <div className="min-w-0">
                 <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase">
-                  Rating · {g.isFinal ? "Final" : g.isLive ? "Live" : "Upcoming"}{sport === "nfl" ? ` · Wk ${g.week}` : ""}
+                  Rating · {g.isFinal ? "Final" : g.isLive ? "Live" : "Upcoming"}{sport === "nfl" ? ` · ${nflWeekLabel(g.week)}` : ""}
                 </div>
                 {/* Which game you're rating: logos + score, winner bright */}
                 <div className="flex items-center gap-2 mt-1">

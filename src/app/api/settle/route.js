@@ -7,6 +7,12 @@
 //   NEXT_PUBLIC_SUPABASE_URL       (already set)
 //   SUPABASE_SERVICE_ROLE_KEY      (server-only secret — NEVER prefix with NEXT_PUBLIC_)
 //   CRON_SECRET                    (optional; if set, Vercel sends it and we verify)
+//
+// Two callers:
+//   - Vercel Cron (Authorization: Bearer CRON_SECRET) settles everyone's picks.
+//   - A signed-in user (POST, Authorization: Bearer <their Supabase session token>)
+//     settles only their own picks right away. Browsers never write results
+//     themselves; the database refuses it (see supabase/setup.sql).
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -38,16 +44,35 @@ export async function GET(request) {
       return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
     }
   }
+  return settle("");
+}
+
+// A signed-in user settling their own picks on demand.
+export async function POST(request) {
+  const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!token) return Response.json({ error: "unauthorized" }, { status: 401 });
+  let userId = null;
+  try {
+    const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+    });
+    if (r.ok) userId = (await r.json())?.id || null;
+  } catch (e) { /* treated as unauthorized */ }
+  if (!/^[0-9a-f-]{36}$/i.test(userId || "")) return Response.json({ error: "unauthorized" }, { status: 401 });
+  return settle(`&user_id=eq.${userId}`);
+}
+
+async function settle(userFilter) {
   if (!SERVICE_KEY) {
     return new Response(JSON.stringify({ error: "missing SUPABASE_SERVICE_ROLE_KEY" }), { status: 500 });
   }
 
   const nowIso = new Date().toISOString();
 
-  // All pending picks whose game has already locked (started)
+  // Pending picks whose game has already locked (started)
   let pending = [];
   try {
-    const r = await sb(`predictions?status=eq.pending&locks_at=lt.${nowIso}&select=*`);
+    const r = await sb(`predictions?status=eq.pending&locks_at=lt.${nowIso}${userFilter}&select=*`);
     pending = await r.json();
   } catch (e) {
     return new Response(JSON.stringify({ error: "fetch pending failed", detail: String(e) }), { status: 500 });
@@ -88,11 +113,16 @@ export async function GET(request) {
     const awayScore = parseInt(awayC.score, 10);
     const winnerAbbr = homeC.winner ? homeAbbr : awayC.winner ? awayAbbr : null;
 
+    const startedAt = Date.parse(comp.date || d.header?.competitions?.[0]?.date || "");
     for (const pick of byGame[key]) {
       let result = null;
       let units = null;
 
-      if (pick.pick_type === "winner") {
+      // A pick made (or last changed) after the game really started doesn't count.
+      if (!isNaN(startedAt) && Date.parse(pick.created_at) > startedAt) {
+        result = "void";
+        if (pick.pick_type === "winner" || pick.pick_type === "ats") units = 0;
+      } else if (pick.pick_type === "winner") {
         if (!winnerAbbr) result = "push";
         else result = pick.pick_value === winnerAbbr ? "won" : "lost";
         if (result === "won") {

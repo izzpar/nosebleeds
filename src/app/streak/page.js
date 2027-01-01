@@ -4,6 +4,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import { Icon } from "@/components/ui";
 import { useAuth } from "@/components/AuthProvider";
+import { settleMyPicks } from "@/lib/sbrest";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
@@ -223,61 +224,11 @@ export default function StreakPage() {
 
   // ---- Settlement for streak picks ----
   async function settleStreak(picks) {
+    // Results are written only by the server (/api/settle); the database
+    // refuses result changes from browsers.
     const now = Date.now();
-    const toCheck = picks.filter(p => p.status === "pending" && p.locks_at && new Date(p.locks_at).getTime() < now);
-    if (toCheck.length === 0) return 0;
-    let settledCount = 0;
-    for (const pick of toCheck) {
-      try {
-        const sportPath = SPORT_PATHS[pick.sport] || SPORT_PATHS.nfl;
-        const r = await fetch(`${ESPN_BASE}/${sportPath}/summary?event=${pick.game_id}`);
-        if (!r.ok) continue;
-        const d = await r.json();
-        const comp = d.header?.competitions?.[0];
-        if (!comp?.status?.type?.completed) continue;
-        const competitors = comp.competitors || [];
-        const homeC = competitors.find(c => c.homeAway === "home");
-        const awayC = competitors.find(c => c.homeAway === "away");
-        if (!homeC || !awayC) continue;
-        const winnerAbbr = homeC.winner ? homeC.team?.abbreviation : awayC.winner ? awayC.team?.abbreviation : null;
-
-        let result = null;
-        if (pick.pick_type === "team_win") {
-          if (!winnerAbbr) result = "void";
-          else result = pick.pick_value === winnerAbbr ? "won" : "lost";
-        } else if (pick.pick_type === "hitter_hit") {
-          // Find the player in the boxscore and check hits (H, index 3 in batting stats)
-          let hits = null, found = false;
-          const players = d.boxscore?.players || [];
-          for (const teamP of players) {
-            const batting = (teamP.statistics || []).find(s => s.type === "batting" || s.name === "batting");
-            if (!batting) continue;
-            const hIdx = (batting.labels || []).indexOf("H");
-            const ath = (batting.athletes || []).find(a => String(a.athlete?.id) === String(pick.pick_value));
-            if (ath) {
-              found = true;
-              hits = hIdx >= 0 ? parseInt(ath.stats?.[hIdx], 10) : null;
-              break;
-            }
-          }
-          if (!found) result = "void";      // player didn't appear (DNP / scratched)
-          else if (hits == null) result = "void";
-          else result = hits >= 1 ? "won" : "lost";
-        }
-        if (result) {
-          const patch = await sbFetch(`predictions?id=eq.${pick.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({
-              status: result, settled_at: new Date().toISOString(),
-              result_away: `${awayC.team?.abbreviation} ${awayC.score}`,
-              result_home: `${homeC.team?.abbreviation} ${homeC.score}`,
-            }),
-          });
-          if (patch.ok) settledCount++;
-        }
-      } catch (e) { console.error("Settle streak", pick.id, e); }
-    }
-    return settledCount;
+    const due = picks.some((p) => p.status === "pending" && p.locks_at && new Date(p.locks_at).getTime() < now);
+    return due ? settleMyPicks() : 0;
   }
 
   // Today's pick (if any) — one per calendar day across all sports
