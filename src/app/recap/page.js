@@ -47,11 +47,17 @@ export default function AllRecaps() {
     async function load() {
       setLoading(true);
       try {
-        const res = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.nfl&select=season,week,rating,game_id`);
-        const data = await sbJson(res);
+        const res = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.nfl&select=season,week,rating,game_id,away_team,home_team`);
+        const all = await sbJson(res);
         if (cancelled) return;
+        // Same rule as the recap each row opens: a game counts only when at
+        // least one of its rows carries the team names.
+        const inWeek = r => `${r.season}-${r.week}:${r.game_id}`;
+        const namedIds = new Set(all.filter(r => r.away_team && r.home_team).map(inWeek));
+        const data = all.filter(r => namedIds.has(inWeek(r)));
         const groups = {};
         data.forEach(r => {
+          if (!r.season || !r.week) return; // no week on record: nothing to label or link to
           const key = `${r.season}-${r.week}`;
           if (!groups[key]) groups[key] = { season: r.season, week: r.week, count: 0, games: new Set(), sum: 0 };
           groups[key].count++;
@@ -84,15 +90,15 @@ export default function AllRecaps() {
       <div className="max-w-2xl mx-auto px-4 pt-4">
         <div className="mb-4">
           <h2 className="text-xl font-extrabold text-white">All Recaps</h2>
-          <p className="text-sm text-zinc-500">Browse highlights from past NFL weeks</p>
+          <p className="text-sm text-zinc-400">Browse highlights from past NFL weeks</p>
         </div>
 
-        {loading && <div className="text-center py-8 text-zinc-500 text-sm">Loading...</div>}
+        {loading && <div className="text-center py-8 text-zinc-400 text-sm">Loading...</div>}
         {!loading && weeks.length === 0 && (
           <div className="text-center py-12">
             <div className="text-5xl mb-3">🌱</div>
             <div className="text-base font-bold text-white">No recaps yet</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Once people rate games, weekly recaps will appear here</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Once people rate games, weekly recaps will appear here</div>
           </div>
         )}
 
@@ -101,10 +107,10 @@ export default function AllRecaps() {
             <div className="flex items-center gap-3 p-4 rounded-2xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
               <div className="flex-1">
                 <div className="text-base font-bold text-white">{nflWeekLabel(w.week, true)} · {w.season}</div>
-                <div className="text-[10px] text-zinc-500 mt-0.5">{w.gameCount} {w.gameCount === 1 ? "game" : "games"} · {w.count} {w.count === 1 ? "rating" : "ratings"}</div>
+                <div className="text-[10px] text-zinc-400 mt-0.5">{w.gameCount} {w.gameCount === 1 ? "game" : "games"} · {w.count} {w.count === 1 ? "rating" : "ratings"}</div>
               </div>
               <div className="text-right">
-                <div className="text-[10px] text-zinc-500">avg</div>
+                <div className="text-[10px] text-zinc-400">avg</div>
                 <div className="text-xl font-extrabold text-white">{w.avg}</div>
               </div>
               <span className="text-zinc-500">→</span>

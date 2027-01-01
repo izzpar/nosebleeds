@@ -3,6 +3,11 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
+import { onColor, readable, rankColor } from "@/lib/colors";
+
+// A rating row that says which game it is for. Rows with no team names cannot
+// be shown as a game, so they are left out of every list and count.
+const named = (r) => !!(r && r.away_team && r.home_team);
 
 // Shared 1-10 color scale
 function rc(r) {
@@ -17,6 +22,13 @@ function rc(r) {
   if (n === 8) return "#4ade80";
   if (n === 9) return "#22c55e";
   return "#15803d";
+}
+
+// A game's average on its rating color. The number is near-black on the light
+// yellows and greens and white on the deep ends of the scale.
+function AvgBadge({ avg }) {
+  const bg = rc(parseFloat(avg));
+  return <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: bg, color: onColor(bg) }}>{avg}</div>;
 }
 
 function shiftDate(dateStr, n) {
@@ -201,8 +213,11 @@ export default function DailyRecap({ sport, date }) {
       setLoading(true);
       try {
         const rRes = await sbFetch(`ratings?game_date=eq.${date}&public=eq.true&rating=not.is.null&sport=eq.${sport}&select=*`);
-        const rData = await sbJson(rRes);
+        const all = await sbJson(rRes);
         if (cancelled) return;
+        // Keep only games where at least one row carries the team names.
+        const namedIds = new Set(all.filter(named).map(r => r.game_id));
+        const rData = all.filter(r => namedIds.has(r.game_id));
         setRatings(rData);
 
         const gameIds = [...new Set(rData.map(r => r.game_id))];
@@ -212,7 +227,8 @@ export default function DailyRecap({ sport, date }) {
           if (cancelled) return;
           setComments(cData);
 
-          const userIds = [...new Set([...rData.map(r => r.user_id), ...cData.map(c => c.user_id)])];
+          // Some old rows have no user_id; an empty id makes the whole lookup fail.
+          const userIds = [...new Set([...rData.map(r => r.user_id), ...cData.map(c => c.user_id)])].filter(Boolean);
           if (userIds.length > 0) {
             const pRes = await sbFetch(`profiles?user_id=in.(${userIds.join(",")})&select=user_id,handle,display_name,avatar_url,${favTeamKey}`);
             const pData = await sbJson(pRes);
@@ -277,11 +293,14 @@ export default function DailyRecap({ sport, date }) {
         away_score: r.away_score, home_score: r.home_score,
         ratings: [], reviews: [],
       };
+    } else if (!named(gameStats[r.game_id]) && named(r)) {
+      // The first row of this game had no team names: take them from this one.
+      Object.assign(gameStats[r.game_id], { away_team: r.away_team, home_team: r.home_team, away_score: r.away_score, home_score: r.home_score });
     }
     gameStats[r.game_id].ratings.push(parseFloat(r.rating));
     if (r.review) gameStats[r.game_id].reviews.push({ review: r.review, user_id: r.user_id, rating: parseFloat(r.rating) });
   });
-  const allGames = Object.values(gameStats).map(g => ({
+  const allGames = Object.values(gameStats).filter(named).map(g => ({
     ...g,
     count: g.ratings.length,
     avg: g.ratings.length > 0 ? (g.ratings.reduce((s, r) => s + r, 0) / g.ratings.length).toFixed(1) : null,
@@ -310,7 +329,7 @@ export default function DailyRecap({ sport, date }) {
   const worthPct = totalWorth > 0 ? Math.round((worthYes / totalWorth) * 100) : 0;
 
   const raterCounts = {};
-  ratings.forEach(r => { raterCounts[r.user_id] = (raterCounts[r.user_id] || 0) + 1; });
+  ratings.forEach(r => { if (r.user_id) raterCounts[r.user_id] = (raterCounts[r.user_id] || 0) + 1; });
   const topRaters = Object.entries(raterCounts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([uid, count]) => ({
     user_id: uid, count, profile: profiles[uid],
   }));
@@ -340,7 +359,7 @@ export default function DailyRecap({ sport, date }) {
   })();
   const canGoNext = nextDate <= todayStr;
 
-  if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-500">Loading recap...</div>;
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-400">Loading recap...</div>;
 
   return (
     <div className="min-h-screen pb-24">
@@ -356,14 +375,14 @@ export default function DailyRecap({ sport, date }) {
         <div className="rounded-2xl overflow-hidden bg-gradient-to-br from-red-900/40 via-zinc-900 to-zinc-900 border border-zinc-800 p-5 mb-4 text-center">
           <div className="text-[10px] font-bold text-red-400 tracking-widest uppercase mb-1">{meta.emoji} {meta.label}</div>
           <div className="text-2xl font-extrabold text-white">{prettyDate(date)}</div>
-          <div className="text-xs text-zinc-500 mt-1">{ratings.length} {ratings.length === 1 ? "rating" : "ratings"} · {comments.length} {comments.length === 1 ? "comment" : "comments"} · {allGames.length} {allGames.length === 1 ? "game" : "games"}</div>
+          <div className="text-xs text-zinc-400 mt-1">{ratings.length} {ratings.length === 1 ? "rating" : "ratings"} · {comments.length} {comments.length === 1 ? "comment" : "comments"} · {allGames.length} {allGames.length === 1 ? "game" : "games"}</div>
         </div>
 
         {ratings.length === 0 ? (
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center">
             <div className="text-5xl mb-3">{meta.emoji}</div>
             <div className="text-base font-bold text-white">No ratings for this day yet</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Once people rate games from {prettyDate(date)}, the recap will fill in here</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Once people rate games from {prettyDate(date)}, the recap will fill in here</div>
             <Link href="/?tab=games" className="inline-block mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</Link>
           </div>
         ) : (
@@ -379,7 +398,7 @@ export default function DailyRecap({ sport, date }) {
                   {worthMeh > 0 && <div style={{ width: `${(worthMeh / totalWorth) * 100}%`, backgroundColor: "#eab308" }} />}
                   {worthNo > 0 && <div style={{ width: `${(worthNo / totalWorth) * 100}%`, backgroundColor: "#ef4444" }} />}
                 </div>
-                <div className="flex justify-between mt-2 text-[10px] text-zinc-500">
+                <div className="flex justify-between mt-2 text-[10px] text-zinc-400">
                   <span>👍 {worthYes} yes</span>
                   <span>😐 {worthMeh} meh</span>
                   <span>👎 {worthNo} no</span>
@@ -401,22 +420,23 @@ export default function DailyRecap({ sport, date }) {
                       key={b.l}
                       onClick={() => b.games.length > 0 && setBarDrilldown({ rating: b.l, games: b.games })}
                       disabled={b.games.length === 0}
-                      className={`p-3 rounded-xl bg-zinc-950 text-center transition-all ${b.games.length > 0 ? "hover:ring-2 hover:ring-red-600 cursor-pointer" : "opacity-50 cursor-default"}`}
+                      className={`p-3 rounded-xl bg-zinc-950 text-center transition-all ${b.games.length > 0 ? "hover:ring-2 hover:ring-red-600 cursor-pointer" : "cursor-default"}`}
                     >
-                      <div className="text-3xl font-extrabold" style={{ color: b.color }}>{b.games.length}</div>
-                      <div className="text-[10px] font-bold text-white mt-0.5">{b.l}</div>
-                      <div className="text-[9px] text-zinc-500">{b.subl}</div>
+                      {/* An empty bucket goes grey rather than see-through, so its words can still be read. */}
+                      <div className="text-3xl font-extrabold" style={{ color: b.games.length > 0 ? readable(b.color) : "#a1a1aa" }}>{b.games.length}</div>
+                      <div className={`text-[10px] font-bold mt-0.5 ${b.games.length > 0 ? "text-white" : "text-zinc-400"}`}>{b.l}</div>
+                      <div className="text-[10px] text-zinc-400">{b.subl}</div>
                     </button>
                   ))}
                 </div>
-                <div className="text-[10px] text-zinc-600 text-center mt-2">Click a bucket to see those games</div>
+                <div className="text-[10px] text-zinc-400 text-center mt-2">Click a bucket to see those games</div>
               </div>
             )}
 
             <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-base font-bold text-white">📊 Games by Rating</h3>
-                <div className="text-3xl font-extrabold" style={{ color: rc(parseFloat(overallAvg)) }}>{overallAvg}</div>
+                <div className="text-3xl font-extrabold" style={{ color: readable(rc(parseFloat(overallAvg))) }}>{overallAvg}</div>
               </div>
               <div className="flex gap-1 mb-1" style={{ height: "64px" }}>
                 {dist.map((c, i) => {
@@ -445,9 +465,9 @@ export default function DailyRecap({ sport, date }) {
                 })}
               </div>
               <div className="flex gap-1">
-                {dist.map((_, i) => <div key={i} className="flex-1 text-center"><span className="text-[10px] text-zinc-500 font-bold">{i + 1}</span></div>)}
+                {dist.map((_, i) => <div key={i} className="flex-1 text-center"><span className="text-[10px] text-zinc-400 font-bold">{i + 1}</span></div>)}
               </div>
-              <div className="text-[10px] text-zinc-600 text-center mt-2">Each game counted once at its community average</div>
+              <div className="text-[10px] text-zinc-400 text-center mt-2">Each game counted once at its community average</div>
             </div>
 
             {bestGames.length > 0 && (
@@ -456,12 +476,12 @@ export default function DailyRecap({ sport, date }) {
                 {bestGames.map((g, i) => (
                   <Link key={g.game_id} href={gh(g.game_id)} className="block">
                     <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
-                      <span className="text-lg font-extrabold w-6 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                      <span className="text-lg font-extrabold w-6 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                       <div className="flex-1">
                         <div className="text-sm font-bold text-white">{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
-                        <div className="text-[10px] text-zinc-500">{g.count} {g.count === 1 ? "rater" : "raters"}{g.commentCount > 0 && ` · ${g.commentCount} ${g.commentCount === 1 ? "comment" : "comments"}`}</div>
+                        <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{g.commentCount > 0 && ` · ${g.commentCount} ${g.commentCount === 1 ? "comment" : "comments"}`}</div>
                       </div>
-                      <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(parseFloat(g.avg)) }}>{g.avg}</div>
+                      <AvgBadge avg={g.avg} />
                     </div>
                   </Link>
                 ))}
@@ -471,9 +491,9 @@ export default function DailyRecap({ sport, date }) {
             {(perfLoading || perfGroups.length > 0) && (
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
                 <h3 className="text-base font-bold text-white mb-1">📈 Top Performers</h3>
-                <p className="text-[10px] text-zinc-500 mb-3">Best statistical games across all rated matchups</p>
+                <p className="text-[10px] text-zinc-400 mb-3">Best statistical games across all rated matchups</p>
                 {perfLoading ? (
-                  <div className="flex items-center gap-2 text-xs text-zinc-500 py-4 justify-center">
+                  <div className="flex items-center gap-2 text-xs text-zinc-400 py-4 justify-center">
                     <span className="inline-block w-3.5 h-3.5 border-2 border-zinc-700 border-t-zinc-400 rounded-full animate-spin" />
                     Crunching box scores…
                   </div>
@@ -481,13 +501,13 @@ export default function DailyRecap({ sport, date }) {
                   <div className="space-y-4">
                     {perfGroups.map((group) => (
                       <div key={group.key}>
-                        <div className="text-[11px] font-extrabold tracking-widest uppercase mb-2" style={{ color: group.color }}>{group.title}</div>
+                        <div className="text-[11px] font-extrabold tracking-widest uppercase mb-2" style={{ color: readable(group.color) }}>{group.title}</div>
                         {group.players.map((p, i) => (
                           <Link key={p.name + i} href={`/player/${encodeURIComponent(p.name)}`} className="flex items-center gap-3 p-2.5 rounded-xl mb-1.5 bg-zinc-950 hover:bg-zinc-900 transition-colors">
-                            <span className="text-base font-extrabold w-5 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                            <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                             <div className="flex-1 min-w-0">
-                              <div className="text-sm font-bold text-white truncate">{p.name} <span className="text-[10px] text-zinc-600 font-semibold">{p.team}</span></div>
-                              <div className="text-[10px] text-zinc-500">{p.line}</div>
+                              <div className="text-sm font-bold text-white truncate">{p.name} <span className="text-[10px] text-zinc-400 font-semibold">{p.team}</span></div>
+                              <div className="text-[10px] text-zinc-400">{p.line}</div>
                             </div>
                           </Link>
                         ))}
@@ -501,15 +521,15 @@ export default function DailyRecap({ sport, date }) {
             {topMvps.length > 0 && (
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
                 <h3 className="text-base font-bold text-white mb-1">🌟 MVP of the Day</h3>
-                <p className="text-[10px] text-zinc-500 mb-3">Share of all {totalMvpPicks} MVP picks today</p>
+                <p className="text-[10px] text-zinc-400 mb-3">Share of all {totalMvpPicks} MVP picks today</p>
                 {topMvps.map((m, i) => (
                   <div key={m.name} className="p-2.5 rounded-xl mb-1.5 bg-zinc-950">
                     <div className="flex items-center gap-3">
-                      <span className="text-lg font-extrabold w-6 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                      <span className="text-lg font-extrabold w-6 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                       <Link href={`/player/${encodeURIComponent(m.name)}`} className="flex-1 text-sm font-bold text-white hover:text-red-400 transition-colors">{m.name}</Link>
                       <div className="text-right">
                         <div className="text-sm font-extrabold text-red-400">{m.pct}%</div>
-                        <div className="text-[9px] text-zinc-600">{m.votes} {m.votes === 1 ? "pick" : "picks"}</div>
+                        <div className="text-[10px] text-zinc-400">{m.votes} {m.votes === 1 ? "pick" : "picks"}</div>
                       </div>
                     </div>
                     <div className="mt-2 ml-9 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
@@ -526,7 +546,7 @@ export default function DailyRecap({ sport, date }) {
                 {topLetdowns.map(([name, votes]) => (
                   <div key={name} className="flex items-center gap-3 p-2.5 rounded-xl mb-1.5 bg-zinc-950">
                     <Link href={`/player/${encodeURIComponent(name)}`} className="flex-1 text-sm font-semibold text-zinc-300 hover:text-red-400 transition-colors">{name}</Link>
-                    <div className="text-xs font-bold text-zinc-500">{votes} {votes === 1 ? "vote" : "votes"}</div>
+                    <div className="text-xs font-bold text-zinc-400">{votes} {votes === 1 ? "vote" : "votes"}</div>
                   </div>
                 ))}
               </div>
@@ -540,9 +560,9 @@ export default function DailyRecap({ sport, date }) {
                     <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
                       <div className="flex-1">
                         <div className="text-sm font-bold text-white">{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
-                        <div className="text-[10px] text-zinc-500">{g.count} {g.count === 1 ? "rater" : "raters"}</div>
+                        <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}</div>
                       </div>
-                      <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(parseFloat(g.avg)) }}>{g.avg}</div>
+                      <AvgBadge avg={g.avg} />
                     </div>
                   </Link>
                 ))}
@@ -564,11 +584,11 @@ export default function DailyRecap({ sport, date }) {
                           </div>
                         )}
                         <span className="text-xs font-bold text-white">{r.profile?.display_name || `@${r.profile?.handle || "anon"}`}</span>
-                        {r.profile?.[favTeamKey] && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-red-600/15 text-red-300">{meta.emoji} {r.profile[favTeamKey]}</span>}
-                        <span className="text-[10px] text-zinc-600 ml-auto">{r.away_team} v {r.home_team}</span>
-                        <span className="text-xs font-bold" style={{ color: rc(parseFloat(r.rating)) }}>{r.rating}</span>
+                        {r.profile?.[favTeamKey] && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-600/15 text-red-300">{meta.emoji} {r.profile[favTeamKey]}</span>}
+                        <span className="text-[10px] text-zinc-400 ml-auto">{(named(r) ? r : gameStats[r.game_id] || r).away_team} v {(named(r) ? r : gameStats[r.game_id] || r).home_team}</span>
+                        <span className="text-xs font-bold" style={{ color: readable(rc(parseFloat(r.rating))) }}>{r.rating}</span>
                       </div>
-                      <div className="text-xs text-zinc-300 italic">&quot;{r.review}&quot;</div>
+                      <div className="text-xs text-zinc-300 italic min-w-0 [overflow-wrap:anywhere]">&quot;{r.review}&quot;</div>
                     </div>
                   </Link>
                 ))}
@@ -580,7 +600,7 @@ export default function DailyRecap({ sport, date }) {
                 <h3 className="text-base font-bold text-white mb-3">🏅 Top Raters Today</h3>
                 {topRaters.map((r, i) => (
                   <Link key={r.user_id} href={r.profile?.handle ? `/u/${r.profile.handle}` : "#"} className="flex items-center gap-3 p-2.5 rounded-xl mb-1.5 bg-zinc-950 hover:bg-zinc-900 transition-colors">
-                    <span className="text-base font-extrabold w-5 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                    <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                     {r.profile?.avatar_url ? (
                       <img src={r.profile.avatar_url} referrerPolicy="no-referrer" className="w-8 h-8 rounded-full" />
                     ) : (
@@ -610,11 +630,11 @@ export default function DailyRecap({ sport, date }) {
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-3xl border border-zinc-800 max-h-[90vh] overflow-y-auto">
             <div className="sticky top-0 z-10 bg-zinc-950 px-5 pt-4 pb-3 border-b border-zinc-800 flex items-center justify-between">
               <div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">Games at this rating</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Games at this rating</div>
                 <div className="flex items-center gap-2 mt-0.5">
                   <span className="text-lg font-bold text-white">{barDrilldown.games.length} {barDrilldown.games.length === 1 ? "game" : "games"}</span>
                   {typeof barDrilldown.rating === "number" && (
-                    <span className="text-xl font-extrabold px-2 py-0.5 rounded-lg text-white" style={{ backgroundColor: rc(barDrilldown.rating) }}>{barDrilldown.rating}</span>
+                    <span className="text-xl font-extrabold px-2 py-0.5 rounded-lg" style={{ backgroundColor: rc(barDrilldown.rating), color: onColor(rc(barDrilldown.rating)) }}>{barDrilldown.rating}</span>
                   )}
                   {typeof barDrilldown.rating === "string" && (
                     <span className="text-sm font-bold text-zinc-400">{barDrilldown.rating}</span>
@@ -629,9 +649,9 @@ export default function DailyRecap({ sport, date }) {
                   <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                     <div className="flex-1">
                       <div className="text-sm font-bold text-white">{g.away_team} {g.away_score}—{g.home_team} {g.home_score}</div>
-                      <div className="text-[10px] text-zinc-500">{g.count} {g.count === 1 ? "rater" : "raters"}{g.commentCount > 0 && ` · ${g.commentCount} comments`}</div>
+                      <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{g.commentCount > 0 && ` · ${g.commentCount} comments`}</div>
                     </div>
-                    <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(parseFloat(g.avg)) }}>{g.avg}</div>
+                    <AvgBadge avg={g.avg} />
                   </div>
                 </Link>
               ))}

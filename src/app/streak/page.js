@@ -316,7 +316,7 @@ export default function StreakPage() {
         <div className="rounded-2xl overflow-hidden bg-gradient-to-br from-orange-900/50 via-zinc-900 to-zinc-900 border border-orange-600/30 p-5 mb-4 text-center">
           <div className="text-[10px] font-bold text-orange-400 tracking-widest uppercase">Current Streak</div>
           <div className="text-6xl font-extrabold text-white mt-1 mb-1 flex items-center justify-center gap-1">{curStreak}<Icon name="flame" className="w-7 h-7 text-orange-500" /></div>
-          <div className="text-[11px] text-zinc-500">Best ever: {bestStreak} · {settled.filter(p => p.status === "won").length} correct all-time</div>
+          <div className="text-[11px] text-zinc-400">Best ever: {bestStreak} · {settled.filter(p => p.status === "won").length} correct all-time</div>
         </div>
 
         {/* How it works */}
@@ -329,7 +329,7 @@ export default function StreakPage() {
           <div className="rounded-2xl bg-zinc-900 border-2 border-orange-600/40 p-4 mb-4">
             <div className="text-[10px] font-bold text-orange-400 tracking-widest uppercase mb-1 flex items-center gap-1"><Icon name="check" className="w-3 h-3" /> Today's Pick</div>
             <div className="text-base font-bold text-white">{todaysPick.pick_label}</div>
-            <div className="text-[10px] text-zinc-500 mt-0.5">
+            <div className="text-[10px] text-zinc-400 mt-0.5">
               {todaysPick.status === "pending" ? `Locks at ${fmtTime(todaysPick.locks_at)} · you can still change it below` : `Result: ${todaysPick.status.toUpperCase()}`}
             </div>
           </div>
@@ -350,13 +350,13 @@ export default function StreakPage() {
           <Link href="/leaderboard" className="text-[10px] font-bold text-orange-400 hover:text-orange-300 inline-flex items-center gap-1"><Icon name="trophy" className="w-3 h-3" /> Streak leaders ›</Link>
         </div>
 
-        {loading && <div className="text-center py-12 text-zinc-500 text-sm">Loading today's slate…</div>}
+        {loading && <div className="text-center py-12 text-zinc-400 text-sm">Loading today's slate…</div>}
 
         {!loading && props.length === 0 && (
           <div className="text-center py-16">
             <Icon name="flame" className="w-12 h-12 text-orange-500/70 mx-auto mb-3" />
             <div className="text-base font-bold text-white">No games on the board today</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Beat the Streak runs on each day's slate across NFL, MLB, NBA & NHL. Check back on a game day for matchups to pick.</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Beat the Streak runs on each day's slate across NFL, MLB, NBA & NHL. Check back on a game day for matchups to pick.</div>
           </div>
         )}
 
@@ -385,17 +385,17 @@ export default function StreakPage() {
                   <div className="flex-1 min-w-0">
                     {prop.propClass === "hitter" ? (
                       <>
-                        <div className="text-sm font-bold text-white truncate">{prop.playerName} <span className="text-zinc-500 font-normal">to get a hit</span></div>
-                        <div className="text-[10px] text-zinc-500">⚾ {prop.teamAbbr} {prop.playerPos && `· ${prop.playerPos}`} · {prop.playerAvg} AVG · vs {prop.oppAbbr}</div>
+                        <div className="text-sm font-bold text-white truncate">{prop.playerName} <span className="text-zinc-400 font-normal">to get a hit</span></div>
+                        <div className="text-[10px] text-zinc-400">⚾ {prop.teamAbbr} {prop.playerPos && `· ${prop.playerPos}`} · {prop.playerAvg} AVG · vs {prop.oppAbbr}</div>
                       </>
                     ) : (
                       <>
-                        <div className="text-sm font-bold text-white truncate">{prop.teamName} <span className="text-zinc-500 font-normal">to win</span></div>
-                        <div className="text-[10px] text-zinc-500">{SPORT_EMOJI[prop.sport] || ""} vs {prop.oppAbbr} · {fmtTime(prop.date)}</div>
+                        <div className="text-sm font-bold text-white truncate">{prop.teamName} <span className="text-zinc-400 font-normal">to win</span></div>
+                        <div className="text-[10px] text-zinc-400">{SPORT_EMOJI[prop.sport] || ""} vs {prop.oppAbbr} · {fmtTime(prop.date)}</div>
                       </>
                     )}
                   </div>
-                  <span className="text-zinc-600 text-xs shrink-0">→</span>
+                  <span className="text-zinc-500 text-xs shrink-0">→</span>
                 </Link>
                 {/* Pick / selected button */}
                 <button onClick={() => pickProp(prop)} disabled={isSaving}

@@ -61,7 +61,7 @@ export default function GroupsPanel({ user }) {
       {err && <div className="text-xs text-red-400 mb-2">{err}</div>}
 
       {groups.length === 0 ? (
-        <p className="text-xs text-zinc-500">Make a group for the people you watch with — a group chat, your group&apos;s rating on every game, and a weekly leaderboard.</p>
+        <p className="text-xs text-zinc-400">Make a group for the people you watch with — a group chat, your group&apos;s rating on every game, and a weekly leaderboard.</p>
       ) : (
         <div className="space-y-2">
           {groups.map((g) => (

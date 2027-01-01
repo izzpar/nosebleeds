@@ -1,11 +1,17 @@
 "use client";
 import { useState, useEffect } from "react";
+import { onColor, readable } from "@/lib/colors";
+import Logo from "@/components/Logo";
 
 function rc(r) {
   const n = Math.round(r);
   return ["#7f1d1d", "#7f1d1d", "#dc2626", "#f87171", "#fb923c", "#fbbf24", "#facc15", "#a3e635", "#4ade80", "#22c55e", "#15803d"][Math.max(0, Math.min(10, n))];
 }
 const SLIDE_MS = 5000;
+// What a slide's gradient looks like halfway down the screen, where its numbers
+// sit. A number written in a rating color is checked against this, because a
+// slide is not a dark card: red on the red slide would vanish.
+const MID = { red: "#5e1514", orange: "#622310" }; // from-red-700 / from-orange-700, each to-zinc-950
 
 // Full-screen "your week" stories built from the last 7 days of your ratings.
 // Tap right/left to move, auto-advances; the last card shares a summary.
@@ -44,7 +50,7 @@ export default function RecapStories({ logs, name, sbFetch, sbJson, onClose }) {
         <div className="text-sm font-bold uppercase tracking-widest text-red-200">{name ? `${name}'s` : "Your"} week</div>
         <div className="text-7xl font-extrabold text-white mt-4">{week.length}</div>
         <div className="text-xl font-bold text-white">{week.length === 1 ? "game rated" : "games rated"}</div>
-        <div className="text-zinc-300 mt-6">Average rating <span className="font-extrabold" style={{ color: rc(avg) }}>{avg.toFixed(1)}</span></div>
+        <div className="text-zinc-300 mt-6">Average rating <span className="font-extrabold" style={{ color: readable(rc(avg), MID.red) }}>{avg.toFixed(1)}</span></div>
         <div className="text-zinc-400 text-sm mt-1">{sports.join(" · ")}</div>
       </>
     ) },
@@ -52,7 +58,7 @@ export default function RecapStories({ logs, name, sbFetch, sbJson, onClose }) {
       <>
         <div className="text-sm font-bold uppercase tracking-widest text-green-200">Your game of the week</div>
         <div className="text-3xl font-extrabold text-white mt-6">{score(best)}</div>
-        <div className="mt-6 inline-flex w-24 h-24 rounded-3xl items-center justify-center text-4xl font-extrabold text-white" style={{ backgroundColor: rc(best.rating) }}>{best.rating}</div>
+        <div className="mt-6 inline-flex w-24 h-24 rounded-3xl items-center justify-center text-4xl font-extrabold" style={{ backgroundColor: rc(best.rating), color: onColor(rc(best.rating)) }}>{best.rating}</div>
       </>
     ) },
     hot && { bg: "from-orange-700 to-zinc-950", body: (
@@ -60,7 +66,7 @@ export default function RecapStories({ logs, name, sbFetch, sbJson, onClose }) {
         <div className="text-sm font-bold uppercase tracking-widest text-orange-200">Your hottest take 🌶️</div>
         <div className="text-2xl font-extrabold text-white mt-6">{score(hot.l)}</div>
         <div className="flex justify-center gap-6 mt-6">
-          <div><div className="text-5xl font-extrabold" style={{ color: rc(hot.l.rating) }}>{hot.l.rating}</div><div className="text-zinc-300 text-sm mt-1">you</div></div>
+          <div><div className="text-5xl font-extrabold" style={{ color: readable(rc(hot.l.rating), MID.orange) }}>{hot.l.rating}</div><div className="text-zinc-300 text-sm mt-1">you</div></div>
           <div><div className="text-5xl font-extrabold text-zinc-400">{crowd[hot.l.gameId].toFixed(1)}</div><div className="text-zinc-400 text-sm mt-1">the crowd</div></div>
         </div>
         <div className="text-zinc-300 mt-6">{Math.abs(hot.gap).toFixed(1)} {hot.gap > 0 ? "higher" : "lower"} than everyone else.</div>
@@ -80,12 +86,13 @@ export default function RecapStories({ logs, name, sbFetch, sbJson, onClose }) {
       <>
         <div className="text-sm font-bold uppercase tracking-widest text-zinc-300">The one you'd take back 😬</div>
         <div className="text-2xl font-extrabold text-white mt-6">{score(worst)}</div>
-        <div className="mt-6 inline-flex w-20 h-20 rounded-3xl items-center justify-center text-3xl font-extrabold text-white" style={{ backgroundColor: rc(worst.rating) }}>{worst.rating}</div>
+        <div className="mt-6 inline-flex w-20 h-20 rounded-3xl items-center justify-center text-3xl font-extrabold" style={{ backgroundColor: rc(worst.rating), color: onColor(rc(worst.rating)) }}>{worst.rating}</div>
       </>
     ) },
     { bg: "from-red-800 to-black", share: true, body: (
       <>
-        <div className="text-5xl">🩸</div>
+        {/* The red drop would fade into this red slide, so it sits on a dark tile like the app icon. */}
+        <div className="flex justify-center"><div className="w-16 h-16 rounded-2xl bg-zinc-950 flex items-center justify-center"><Logo className="w-10 h-10" /></div></div>
         <div className="text-2xl font-extrabold text-white mt-4">That's your week</div>
         <div className="text-zinc-300 mt-2">{week.length} rated · avg {avg.toFixed(1)}{best ? ` · top: ${score(best)}` : ""}</div>
       </>

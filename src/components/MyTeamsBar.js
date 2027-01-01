@@ -52,7 +52,7 @@ export default function MyTeamsBar({ favorites }) {
                 {!pre && <span className="ml-auto text-xs font-extrabold tabular-nums text-white">{t.score}</span>}
               </div>
             ))}
-            <div className={`text-[11px] font-bold mt-0.5 ${live ? "text-red-400" : "text-zinc-500"}`}>{live && "● "}{when}</div>
+            <div className={`text-[11px] font-bold mt-0.5 ${live ? "text-red-400" : "text-zinc-400"}`}>{live && "● "}{when}</div>
           </Link>
         );
       })}

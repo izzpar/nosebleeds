@@ -4,20 +4,68 @@ import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import { useAuth } from "@/components/AuthProvider";
 import Nav from "@/components/Nav";
+import Logo from "@/components/Logo";
 import { repScore, repTier, nextTier, tierProgress } from "@/lib/reputation";
+import { onColor, readable, ratingColor } from "@/lib/colors";
+import { sbFetch, sbJson } from "@/lib/sbrest";
 
-function rc(r) {
-  if (r >= 9) return "#22c55e";
-  if (r >= 7.5) return "#84cc16";
-  if (r >= 6) return "#eab308";
-  if (r >= 4) return "#f97316";
-  if (r >= 2) return "#ef4444";
-  return "#991b1b";
+// The route hands over the handle as it is in the address bar, still
+// percent-encoded. Decode it once so the lookup can encode it exactly once.
+const plainHandle = (h) => { try { return decodeURIComponent(h); } catch (e) { return h; } };
+
+// Rows written before the sport column existed are NFL.
+const rowSport = (r) => r.sport || "nfl";
+
+// Every row links to its own sport's page. A bare /game/<id> opens as NFL, so
+// the other team sports carry ?sport=; tennis has its own page, which finds the
+// match by date. Null for a sport that has no page here.
+const SPORT_NAME = { nfl: "NFL", mlb: "MLB", nba: "NBA", nhl: "NHL" };
+function gameHref(r) {
+  const sport = rowSport(r);
+  const id = encodeURIComponent(r.game_id);
+  if (sport === "tennis") return `/tennis/${id}${r.game_date ? `?d=${encodeURIComponent(r.game_date)}` : ""}`;
+  if (!SPORT_NAME[sport]) return null;
+  return sport === "nfl" ? `/game/${id}` : `/game/${id}?sport=${sport}`;
+}
+
+// A row that opens its game (or just sits there when there is no page to open).
+function GameLink({ row, children }) {
+  const href = gameHref(row);
+  return href ? <Link href={href} className="block">{children}</Link> : <div>{children}</div>;
+}
+
+// "Jun 3, 2025" from a stored YYYY-MM-DD, read as a plain calendar day.
+function dayLabel(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  if (!m) return "";
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
+    .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+// When the game was. Only the NFL has weeks ("Wk 7 · 2025"); every other sport
+// goes by date, or by season when an older row has no date. Empty when the row
+// has nothing to go on.
+function whenLabel(r) {
+  if (rowSport(r) !== "nfl") return dayLabel(r.game_date) || (r.season ? String(r.season) : "");
+  if (!r.week) return r.season ? String(r.season) : dayLabel(r.game_date);
+  return [nflWeekLabel(r.week), r.season].filter(Boolean).join(" · ");
+}
+
+// "PIT 24 — CLE 17". Older rows can be missing team names or scores, so use
+// what is there.
+function matchupLabel(r, sep = " — ") {
+  if (!r.away_team && !r.home_team) {
+    const league = SPORT_NAME[rowSport(r)];
+    return r.sport === "tennis" ? "Tennis match" : league ? `${league} game` : "Game";
+  }
+  const side = (team, score) => `${team || "?"}${score != null && score !== "" ? ` ${score}` : ""}`;
+  return `${side(r.away_team, r.away_score)}${sep}${side(r.home_team, r.home_score)}`;
 }
 
 function Bdg({ r }) {
+  const bg = ratingColor(r);
   return (
-    <div className="w-12 h-12 flex items-center justify-center text-white font-bold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(r) }}>
+    <div className="w-12 h-12 flex items-center justify-center font-bold rounded-xl text-base shrink-0" style={{ backgroundColor: bg, color: onColor(bg) }}>
       {r.toFixed(1)}
     </div>
   );
@@ -30,6 +78,8 @@ export default function PublicProfile({ params }) {
   const [ratings, setRatings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false); // the profile lookup itself failed
+  const [attempt, setAttempt] = useState(0); // bumped by Retry to load again
   const [isFollowing, setIsFollowing] = useState(false);
   const [followerCount, setFollowerCount] = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
@@ -38,41 +88,35 @@ export default function PublicProfile({ params }) {
   const [tasteMatch, setTasteMatch] = useState(null); // { pct, common } vs the viewer
   const [sharedGames, setSharedGames] = useState([]); // head-to-head: games both rated
 
-  const sbFetch = async (path, options = {}) => {
-    const tokenKey = Object.keys(localStorage).find(k => k.includes("auth-token"));
-    const session = tokenKey ? JSON.parse(localStorage.getItem(tokenKey)) : null;
-    const token = session?.access_token;
-    return fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/${path}`, {
-      ...options,
-      headers: {
-        "apikey": process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-        ...(token ? { "Authorization": `Bearer ${token}` } : {}),
-        "Content-Type": "application/json",
-        ...(options.headers || {}),
-      },
-    });
-  };
-
   useEffect(() => {
+    let cancelled = false;
     async function loadProfile() {
       setLoading(true);
+      setNotFound(false);
+      setLoadError(false);
+      let found = false; // this run has the profile row
       try {
         // Look up profile by handle
-        const pRes = await sbFetch(`profiles?handle=eq.${handle.toLowerCase()}&select=*`);
-        const pArr = await pRes.json();
-        const profileData = pArr && pArr[0];
+        const pRes = await sbFetch(`profiles?handle=eq.${encodeURIComponent(plainHandle(handle).toLowerCase())}&select=*`);
+        if (cancelled) return;
+        // Check ok before reading rows: sbJson turns an error body into a
+        // one-item list, which would pass for a profile.
+        if (!pRes.ok) throw new Error(`profile ${pRes.status}`);
+        const profileData = (await sbJson(pRes))[0];
+        if (cancelled) return;
 
         if (!profileData) {
           setNotFound(true);
           setLoading(false);
           return;
         }
+        found = true;
         setProfile(profileData);
 
-        // Load public ratings for this user
+        // Load public ratings for this user. A failed request shows none.
         const rRes = await sbFetch(`ratings?user_id=eq.${profileData.user_id}&public=eq.true&rating=not.is.null&order=created_at.desc&select=*`);
-        const ratingsData = await rRes.json();
-        if (ratingsData) setRatings(ratingsData);
+        const ratingsData = rRes.ok ? await sbJson(rRes) : [];
+        setRatings(ratingsData);
 
         // Load follow counts
         const fcRes = await sbFetch(`follows?following_id=eq.${profileData.user_id}&select=id`, { headers: { "Prefer": "count=exact" } });
@@ -105,16 +149,22 @@ export default function PublicProfile({ params }) {
           try {
             const myRes = await sbFetch(`ratings?user_id=eq.${user.id}&rating=not.is.null&select=game_id,rating`);
             const mine = await myRes.json();
+            // Matched on the game id alone. A person has one row per game, and
+            // the sport on an older row can be wrong (non-NFL games opened
+            // without ?sport= used to be saved as NFL), so two people's rows
+            // for the same game do not always agree on it.
             const myMap = {};
             (Array.isArray(mine) ? mine : []).forEach((r) => { myMap[r.game_id] = parseFloat(r.rating); });
             const shared = [];
             (Array.isArray(ratingsData) ? ratingsData : []).forEach((r) => {
-              if (myMap[r.game_id] != null) {
+              const myRating = myMap[r.game_id];
+              if (myRating != null) {
                 const theirs = parseFloat(r.rating);
                 shared.push({
-                  game_id: r.game_id, sport: r.sport, away_team: r.away_team, home_team: r.home_team,
+                  game_id: r.game_id, sport: r.sport, game_date: r.game_date,
+                  away_team: r.away_team, home_team: r.home_team,
                   away_score: r.away_score, home_score: r.home_score,
-                  mine: myMap[r.game_id], theirs, diff: Math.abs(theirs - myMap[r.game_id]),
+                  mine: myRating, theirs, diff: Math.abs(theirs - myRating),
                 });
               }
             });
@@ -126,11 +176,17 @@ export default function PublicProfile({ params }) {
             }
           } catch (e) {}
         }
-      } catch (e) { console.error(e); }
-      setLoading(false);
+      } catch (e) {
+        console.error(e);
+        // Only a failed lookup is an error screen. A later request failing
+        // still leaves a profile to show.
+        if (!cancelled && !found) setLoadError(true);
+      }
+      if (!cancelled) setLoading(false);
     }
     loadProfile();
-  }, [handle, user]);
+    return () => { cancelled = true; };
+  }, [handle, user, attempt]);
 
   const isOwn = profile && user?.id === profile.user_id;
 
@@ -151,13 +207,23 @@ export default function PublicProfile({ params }) {
   };
 
   if (loading) return (
-    <div className="min-h-screen flex items-center justify-center text-zinc-500">Loading profile...</div>
+    <div className="min-h-screen flex items-center justify-center text-zinc-400">Loading profile...</div>
   );
 
   if (notFound) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-4">
       <div className="text-5xl">🤷</div>
       <div className="text-base font-bold text-white">User @{handle} not found</div>
+      <Link href="/?tab=games" className="text-sm text-red-400 hover:text-red-300">← Back to The Nosebleeds</Link>
+    </div>
+  );
+
+  // Never reach the page below without a profile for this handle.
+  if (loadError || !profile) return (
+    <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-4">
+      <div className="text-base font-bold text-white">Couldn&apos;t load this profile</div>
+      <div className="text-sm text-zinc-400">Check your connection and try again.</div>
+      <button onClick={() => setAttempt((n) => n + 1)} className="h-10 px-6 rounded-full bg-red-600 text-white text-sm font-bold">Retry</button>
       <Link href="/?tab=games" className="text-sm text-red-400 hover:text-red-300">← Back to The Nosebleeds</Link>
     </div>
   );
@@ -176,7 +242,7 @@ export default function PublicProfile({ params }) {
       <div className="sticky top-0 z-50 backdrop-blur-xl bg-[#09090b]/90 border-b border-zinc-800">
         <div className="max-w-2xl mx-auto px-4 py-3 flex items-center justify-between">
           <Link href="/?tab=games" className="text-zinc-400 hover:text-white text-sm font-medium">← Back</Link>
-          <h1 className="text-base font-bold text-white"><span className="text-red-600">🩸</span> The Nosebleeds</h1>
+          <h1 className="flex items-center gap-1.5 text-base font-bold text-white"><Logo className="w-5 h-5" /><span>The Nosebleeds</span></h1>
           <div className="w-12"></div>
         </div>
       </div>
@@ -185,7 +251,7 @@ export default function PublicProfile({ params }) {
         {/* Profile header */}
         <div className="rounded-2xl p-5 bg-zinc-900 border border-zinc-800 mb-4 text-center">
           {profile.avatar_url ? (
-            <img src={profile.avatar_url} referrerPolicy="no-referrer" className="w-20 h-20 mx-auto rounded-full mb-3" />
+            <img src={profile.avatar_url} alt="" referrerPolicy="no-referrer" className="w-20 h-20 mx-auto rounded-full mb-3" />
           ) : (
             <div className="w-20 h-20 mx-auto rounded-full bg-gradient-to-br from-red-600 to-red-900 flex items-center justify-center text-white text-2xl font-extrabold mb-3">
               {(profile.display_name || profile.handle || "?")[0].toUpperCase()}
@@ -193,13 +259,13 @@ export default function PublicProfile({ params }) {
           )}
           <div className="text-xl font-extrabold" style={{ color: "#fafafa" }}>{profile.display_name || profile.handle}</div>
           <div className="text-sm text-red-400 mt-0.5">@{profile.handle}</div>
-          <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1 rounded-full" style={{ background: tier.color + "22", color: tier.color }}>
+          <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1 rounded-full" style={{ background: tier.color + "22", color: readable(tier.color) }}>
             {tier.emoji} {tier.name} · {repPts.toLocaleString()} Cred
           </div>
           {profile.bio && <div className="text-sm text-zinc-400 mt-2 max-w-xs mx-auto">{profile.bio}</div>}
 
           {/* Follow stats */}
-          <div className="flex gap-4 justify-center mt-3 text-xs text-zinc-500">
+          <div className="flex gap-4 justify-center mt-3 text-xs text-zinc-400">
             <span><span className="text-white font-bold">{followerCount}</span> followers</span>
             <span><span className="text-white font-bold">{followingCount}</span> following</span>
           </div>
@@ -207,7 +273,7 @@ export default function PublicProfile({ params }) {
           {/* Taste match vs the viewer */}
           {tasteMatch && (
             <div className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-950 border border-zinc-800">
-              <span className="text-base font-extrabold" style={{ color: tasteMatch.pct >= 50 ? "#22c55e" : "#f97316" }}>{tasteMatch.pct}%</span>
+              <span className="text-base font-extrabold" style={{ color: readable(tasteMatch.pct >= 50 ? "#22c55e" : "#f97316") }}>{tasteMatch.pct}%</span>
               <span className="text-[11px] text-zinc-400">taste match · {tasteMatch.common} shared {tasteMatch.common === 1 ? "game" : "games"}</span>
             </div>
           )}
@@ -215,9 +281,9 @@ export default function PublicProfile({ params }) {
           {/* Action buttons */}
           <div className="mt-3 flex gap-2 justify-center">
             {isOwn ? (
-              <Link href="/?tab=profile" className="text-xs text-zinc-500 hover:text-red-400 px-3 py-1.5 rounded-full bg-zinc-800">Edit profile →</Link>
+              <Link href="/?tab=profile" className="inline-flex items-center h-9 px-4 text-xs text-zinc-300 hover:text-white rounded-full bg-zinc-800">Edit profile →</Link>
             ) : (
-              <button onClick={toggleFollow} className={`text-sm font-bold px-5 py-2 rounded-full ${isFollowing ? "bg-zinc-800 text-zinc-300" : "bg-red-600 text-white"}`}>
+              <button onClick={toggleFollow} className={`text-sm font-bold px-5 h-9 rounded-full ${isFollowing ? "bg-zinc-800 text-zinc-300" : "bg-red-600 text-white"}`}>
                 {isFollowing ? "Following ✓" : "+ Follow"}
               </button>
             )}
@@ -228,15 +294,15 @@ export default function PublicProfile({ params }) {
         <div className="grid grid-cols-3 gap-2 mb-4">
           <div className="p-3 rounded-xl bg-zinc-900 text-center">
             <div className="text-2xl font-extrabold text-white">{games}</div>
-            <div className="text-[10px] text-zinc-500 font-bold">GAMES</div>
+            <div className="text-[11px] text-zinc-400 font-bold">GAMES</div>
           </div>
           <div className="p-3 rounded-xl bg-zinc-900 text-center">
             <div className="text-2xl font-extrabold text-white">{reviews}</div>
-            <div className="text-[10px] text-zinc-500 font-bold">REVIEWS</div>
+            <div className="text-[11px] text-zinc-400 font-bold">REVIEWS</div>
           </div>
           <div className="p-3 rounded-xl bg-zinc-900 text-center">
             <div className="text-2xl font-extrabold text-white">{avgRating}</div>
-            <div className="text-[10px] text-zinc-500 font-bold">AVG</div>
+            <div className="text-[11px] text-zinc-400 font-bold">AVG</div>
           </div>
         </div>
 
@@ -245,22 +311,22 @@ export default function PublicProfile({ params }) {
           <div className="rounded-2xl p-4 bg-zinc-900 border border-zinc-800 mb-4">
             <div className="flex items-center justify-between mb-1">
               <h3 className="text-base font-bold text-white">⚔️ You vs {profile.display_name || `@${profile.handle}`}</h3>
-              <span className="text-xs font-extrabold" style={{ color: tasteMatch?.pct >= 50 ? "#22c55e" : "#f97316" }}>{tasteMatch?.pct}% match</span>
+              <span className="text-xs font-extrabold" style={{ color: readable(tasteMatch?.pct >= 50 ? "#22c55e" : "#f97316") }}>{tasteMatch?.pct}% match</span>
             </div>
-            <p className="text-[10px] text-zinc-500 mb-3">{sharedGames.length} games you both rated · biggest disagreements first</p>
+            <p className="text-[11px] text-zinc-400 mb-3">{sharedGames.length} games you both rated · biggest disagreements first</p>
             {sharedGames.slice(0, 6).map((s) => (
-              <Link key={s.game_id} href={s.sport && s.sport !== "nfl" ? `/game/${s.game_id}?sport=${s.sport}` : `/game/${s.game_id}`} className="block">
+              <GameLink key={s.game_id} row={s}>
                 <div className="flex items-center gap-2 p-2.5 rounded-lg bg-zinc-950 mb-2 hover:bg-zinc-800 transition-colors">
-                  <span className="w-9 h-9 flex items-center justify-center rounded-lg text-white font-extrabold text-sm shrink-0" style={{ backgroundColor: rc(s.mine) }}>{s.mine}</span>
-                  <span className="text-[9px] font-bold text-zinc-600">YOU</span>
+                  <span className="w-9 h-9 flex items-center justify-center rounded-lg font-extrabold text-sm shrink-0" style={{ backgroundColor: ratingColor(s.mine), color: onColor(ratingColor(s.mine)) }}>{s.mine}</span>
+                  <span className="text-[10px] font-bold text-zinc-400">YOU</span>
                   <div className="flex-1 min-w-0 text-center">
-                    <div className="text-xs font-bold text-white truncate">{s.away_team} {s.away_score}—{s.home_team} {s.home_score}</div>
-                    {s.diff >= 4 && <div className="text-[9px] font-bold text-orange-400">😬 {s.diff.toFixed(1)} apart</div>}
+                    <div className="text-xs font-bold text-white truncate">{matchupLabel(s, "—")}</div>
+                    {s.diff >= 4 && <div className="text-[10px] font-bold text-orange-400">😬 {s.diff.toFixed(1)} apart</div>}
                   </div>
-                  <span className="text-[9px] font-bold text-zinc-600">THEM</span>
-                  <span className="w-9 h-9 flex items-center justify-center rounded-lg text-white font-extrabold text-sm shrink-0" style={{ backgroundColor: rc(s.theirs) }}>{s.theirs}</span>
+                  <span className="text-[10px] font-bold text-zinc-400">THEM</span>
+                  <span className="w-9 h-9 flex items-center justify-center rounded-lg font-extrabold text-sm shrink-0" style={{ backgroundColor: ratingColor(s.theirs), color: onColor(ratingColor(s.theirs)) }}>{s.theirs}</span>
                 </div>
-              </Link>
+              </GameLink>
             ))}
           </div>
         )}
@@ -270,15 +336,15 @@ export default function PublicProfile({ params }) {
           <div className="rounded-2xl p-4 bg-zinc-900 border border-zinc-800 mb-4">
             <h3 className="text-base font-bold text-white mb-3">⭐ Top Rated</h3>
             {topRated.map(r => (
-              <Link key={r.id} href={`/game/${r.game_id}`} className="block">
+              <GameLink key={r.id} row={r}>
                 <div className="flex items-center gap-3 p-2.5 rounded-lg bg-zinc-950 mb-2 hover:bg-zinc-800 transition-colors">
                   <Bdg r={parseFloat(r.rating)} />
-                  <div className="flex-1">
-                    <div className="text-sm font-bold text-white">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
-                    <div className="text-[10px] text-zinc-500">{nflWeekLabel(r.week)} · {r.season || ""}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-bold text-white">{matchupLabel(r)}</div>
+                    {whenLabel(r) && <div className="text-[11px] text-zinc-400">{whenLabel(r)}</div>}
                   </div>
                 </div>
-              </Link>
+              </GameLink>
             ))}
           </div>
         )}
@@ -289,24 +355,26 @@ export default function PublicProfile({ params }) {
           {ratings.length === 0 && (
             <div className="text-center py-8">
               <div className="text-4xl mb-2">📓</div>
-              <div className="text-sm text-zinc-500">No public ratings yet</div>
+              <div className="text-sm text-zinc-400">No public ratings yet</div>
             </div>
           )}
           {ratings.map(r => (
-            <Link key={r.id} href={`/game/${r.game_id}`} className="block">
+            <GameLink key={r.id} row={r}>
               <div className="flex items-center gap-3 p-2.5 rounded-lg bg-zinc-950 mb-2 hover:bg-zinc-800 transition-colors">
                 <Bdg r={parseFloat(r.rating)} />
-                <div className="flex-1">
-                  <div className="text-sm font-bold text-white">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
-                  <div className="text-[10px] text-zinc-500">{nflWeekLabel(r.week)} · {r.season || ""}</div>
-                  {r.review && <div className="text-xs text-zinc-400 italic mt-1">&quot;{r.review}&quot;</div>}
-                  <div className="flex gap-2 mt-1 flex-wrap">
-                    {r.mvp && <span className="text-[10px] text-green-400">🌟 {r.mvp}</span>}
-                    {r.watch_how && <span className="text-[10px] text-zinc-500">{r.watch_how}</span>}
-                  </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-bold text-white">{matchupLabel(r)}</div>
+                  {whenLabel(r) && <div className="text-[11px] text-zinc-400">{whenLabel(r)}</div>}
+                  {r.review && <div className="text-xs text-zinc-400 italic mt-1 break-words">&quot;{r.review}&quot;</div>}
+                  {(r.mvp || r.watch_how) && (
+                    <div className="flex gap-2 mt-1 flex-wrap">
+                      {r.mvp && <span className="text-[11px] text-green-400">🌟 {r.mvp}</span>}
+                      {r.watch_how && <span className="text-[11px] text-zinc-400">{r.watch_how}</span>}
+                    </div>
+                  )}
                 </div>
               </div>
-            </Link>
+            </GameLink>
           ))}
         </div>
       </div>

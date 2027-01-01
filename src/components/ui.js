@@ -12,7 +12,7 @@ export const ui = {
   btnPrimary: "bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white font-bold rounded-xl",
   btnGhost: "bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-white font-bold rounded-xl",
   muted: "text-zinc-400",
-  faint: "text-zinc-500",
+  faint: "text-zinc-400",
   // soft tinted backgrounds for icon chips, badges, etc.
   tint: {
     red: "bg-red-500/15 text-red-400",
@@ -67,5 +67,5 @@ export function IconChip({ tint = "red", className = "", children }) {
 }
 
 export function SectionLabel({ children, className = "" }) {
-  return <h2 className={`text-xs font-bold uppercase tracking-wide text-zinc-500 ${className}`}>{children}</h2>;
+  return <h2 className={`text-xs font-bold uppercase tracking-wide text-zinc-400 ${className}`}>{children}</h2>;
 }

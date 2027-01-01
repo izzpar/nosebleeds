@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
+import { onColor, readable } from "@/lib/colors";
 
 // 1–10 color scale (matches the rest of the app)
 function rc(r) {
@@ -59,7 +60,7 @@ export default function PlayerGrades({ gameId, sport, leaders, away, home, user,
   return (
     <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
       <h3 className="font-bold text-white text-base mb-1">⭐ Grade the players</h3>
-      <p className="text-xs text-zinc-500 mb-3">Tap a player to grade their game 1–10.</p>
+      <p className="text-xs text-zinc-400 mb-3">Tap a player to grade their game 1–10.</p>
       {byTeam.map(({ team, players }) => (
         <div key={team.abbr} className="mb-3 last:mb-0">
           <div className="flex items-center gap-2 px-2 py-1.5 mb-1.5 rounded-lg bg-zinc-950 border-l-4" style={{ borderLeftColor: team.color || "#52525b" }}>
@@ -77,20 +78,20 @@ export default function PlayerGrades({ gameId, sport, leaders, away, home, user,
                   className="w-full flex items-center gap-2 px-3 py-2.5 text-left">
                   <span className="flex-1 min-w-0">
                     <span className="block text-sm font-bold text-white truncate">{p.name}</span>
-                    {p.stat && <span className="block text-[11px] text-zinc-500 truncate">{p.stat}</span>}
+                    {p.stat && <span className="block text-[11px] text-zinc-400 truncate">{p.stat}</span>}
                   </span>
                   {avg != null && (
-                    <span className="text-[11px] text-zinc-500 shrink-0">fans <span className="font-bold" style={{ color: rc(avg) }}>{avg.toFixed(1)}</span> · {s.n}</span>
+                    <span className="text-[11px] text-zinc-400 shrink-0">fans <span className="font-bold" style={{ color: readable(rc(avg)) }}>{avg.toFixed(1)}</span> · {s.n}</span>
                   )}
                   <span className="w-9 h-9 rounded-lg flex items-center justify-center text-sm font-extrabold shrink-0"
-                    style={{ backgroundColor: my ? rc(my) : "#27272a", color: my ? "#fff" : "#71717a" }}>{my || "–"}</span>
+                    style={{ backgroundColor: my ? rc(my) : "#27272a", color: my ? onColor(rc(my)) : "#a1a1aa" }}>{my || "–"}</span>
                 </button>
                 {isOpen && (
                   <div className="px-3 pb-3 grid grid-cols-5 gap-1.5">
                     {Array.from({ length: 10 }, (_, i) => i + 1).map((v) => (
                       <button key={v} onClick={() => grade(p, v)} aria-label={`Grade ${v}`}
-                        className={`h-9 rounded-lg text-sm font-bold ${my === v ? "ring-2 ring-white/60 text-white" : "text-white/90"}`}
-                        style={{ backgroundColor: rc(v) }}>{v}</button>
+                        className={`h-9 rounded-lg text-sm font-bold ${my === v ? "ring-2 ring-white/60" : ""}`}
+                        style={{ backgroundColor: rc(v), color: onColor(rc(v)) }}>{v}</button>
                     ))}
                   </div>
                 )}

@@ -2,6 +2,7 @@
 import { useState, useEffect, use } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
+import { readable } from "@/lib/colors";
 
 function rc(r) {
   if (r >= 9) return "#22c55e";
@@ -69,9 +70,9 @@ export default function ComparePage({ params }) {
     if (na !== nb) { if (lowerBetter) { aWin = na < nb; bWin = nb < na; } else { aWin = na > nb; bWin = nb > na; } }
     return (
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 py-2.5 border-b border-zinc-800 last:border-b-0">
-        <div className={`text-left text-lg font-extrabold ${aWin ? "text-white" : "text-zinc-500"}`} style={aWin && color ? { color } : undefined}>{va == null ? "—" : fmt(va)}{aWin && <span className="text-[10px] ml-1">◀</span>}</div>
-        <div className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider text-center px-1">{label}</div>
-        <div className={`text-right text-lg font-extrabold ${bWin ? "text-white" : "text-zinc-500"}`} style={bWin && color ? { color } : undefined}>{bWin && <span className="text-[10px] mr-1">▶</span>}{vb == null ? "—" : fmt(vb)}</div>
+        <div className={`text-left text-lg font-extrabold ${aWin ? "text-white" : "text-zinc-400"}`} style={aWin && color ? { color: readable(color) } : undefined}>{va == null ? "—" : fmt(va)}{aWin && <span className="text-[10px] ml-1">◀</span>}</div>
+        <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider text-center px-1">{label}</div>
+        <div className={`text-right text-lg font-extrabold ${bWin ? "text-white" : "text-zinc-400"}`} style={bWin && color ? { color: readable(color) } : undefined}>{bWin && <span className="text-[10px] mr-1">▶</span>}{vb == null ? "—" : fmt(vb)}</div>
       </div>
     );
   };
@@ -95,16 +96,16 @@ export default function ComparePage({ params }) {
 
       <div className="max-w-2xl mx-auto px-4 pt-4">
         {loading ? (
-          <div className="text-center py-16 text-zinc-500">Comparing…</div>
+          <div className="text-center py-16 text-zinc-400">Comparing…</div>
         ) : (
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4">
             <div className="flex items-center gap-2 mb-4">
               <Head p={pa} name={nameA} />
-              <div className="text-xs font-extrabold text-zinc-600 shrink-0">VS</div>
+              <div className="text-xs font-extrabold text-zinc-400 shrink-0">VS</div>
               <Head p={pb} name={nameB} />
             </div>
             {pa.total === 0 && pb.total === 0 ? (
-              <div className="text-center py-6 text-sm text-zinc-500">Neither player has community MVP or Letdown picks yet.</div>
+              <div className="text-center py-6 text-sm text-zinc-400">Neither player has community MVP or Letdown picks yet.</div>
             ) : (
               <div>
                 <Row label="Avg game rating" va={pa.avg} vb={pb.avg} fmt={(x) => x.toFixed(1)} color="#22c55e" />
@@ -116,7 +117,7 @@ export default function ComparePage({ params }) {
             )}
           </div>
         )}
-        <div className="text-[10px] text-zinc-600 text-center mt-3">Based on the community&apos;s MVP / Letdown picks and the ratings of games they appeared in.</div>
+        <div className="text-[10px] text-zinc-400 text-center mt-3">Based on the community&apos;s MVP / Letdown picks and the ratings of games they appeared in.</div>
       </div>
 
       <Nav />

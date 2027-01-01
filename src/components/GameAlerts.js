@@ -82,7 +82,7 @@ export default function GameAlerts({ user, variant = "row" }) {
         </div>
         <div className="flex flex-col gap-1 shrink-0">
           <button onClick={async () => { await enable(); done(); }} disabled={busy} className="h-9 px-3 rounded-lg bg-red-600 text-white text-xs font-bold disabled:opacity-50">Turn on</button>
-          <button onClick={done} className="h-7 text-[11px] text-zinc-500">Not now</button>
+          <button onClick={done} className="h-7 text-[11px] text-zinc-400">Not now</button>
         </div>
       </div>
     );
@@ -93,7 +93,7 @@ export default function GameAlerts({ user, variant = "row" }) {
       <span className="text-lg" aria-hidden="true">🔔</span>
       <div className="flex-1 min-w-0 text-left">
         <div className="text-sm font-bold text-white">Game alerts</div>
-        <div className="text-[11px] text-zinc-500">
+        <div className="text-[11px] text-zinc-400">
           {state === "ios-install" ? "On iPhone: Share → Add to Home Screen, then turn alerts on from the app."
             : state === "blocked" ? "Notifications are blocked — allow them for this site in your settings."
             : "Kickoffs for your teams, finals to rate, friends' ratings."}

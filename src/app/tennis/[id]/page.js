@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
 import { fetchTennisMatch } from "@/lib/tennis";
+import { onColor, readable } from "@/lib/colors";
 
 function rc(r) {
   const n = Math.round(r);
@@ -192,11 +193,11 @@ export default function TennisMatchPage({ params }) {
     await upsert({ rooting_for: next || null }, next ? "Rooting locked in 🙌" : "Cleared");
   };
 
-  if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-500">Loading match…</div>;
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-400">Loading match…</div>;
   if (!match) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-4">
       <div className="text-4xl">🎾</div>
-      <div className="text-zinc-500">Match not found</div>
+      <div className="text-zinc-400">Match not found</div>
       <Link href="/?tab=games" className="text-red-400 text-sm font-semibold">← Back to games</Link>
     </div>
   );
@@ -213,18 +214,21 @@ export default function TennisMatchPage({ params }) {
   const r2 = rootingCounts[m.p2.name] || 0;
   const totalRoot = r1 + r2;
   const r1pct = totalRoot > 0 ? Math.round((r1 / totalRoot) * 100) : 50;
+  // Rating badge backgrounds (null until there is a rating to show)
+  const communityBg = communityAvg != null ? rc(parseFloat(communityAvg)) : null;
+  const yourBg = logged ? rc(rating) : null;
 
   const PlayerRow = ({ p, big }) => (
     <div className="flex items-center gap-3">
       {p.flag ? <img src={p.flag} alt={p.country} className="w-8 h-5 object-cover rounded-sm shrink-0" /> : <div className="w-8 h-5 rounded-sm bg-zinc-800 shrink-0" />}
       <div className="flex-1 min-w-0">
         <div className={`${big ? "text-base" : "text-sm"} font-bold truncate ${p.winner || m.isPre || m.isLive ? "text-white" : "text-zinc-400"}`}>{p.name}{p.winner && <span className="ml-1.5 text-[11px] text-green-400">✓</span>}</div>
-        <div className="text-[11px] text-zinc-500">{p.country}</div>
+        <div className="text-[11px] text-zinc-400">{p.country}</div>
       </div>
       {!m.isPre && (
         <div className="flex gap-1.5 shrink-0">
           {p.sets.map((s, i) => (
-            <span key={i} className={`text-lg tabular-nums w-5 text-center font-extrabold ${p.winner ? "text-white" : "text-zinc-500"}`}>{s}</span>
+            <span key={i} className={`text-lg tabular-nums w-5 text-center font-extrabold ${p.winner ? "text-white" : "text-zinc-400"}`}>{s}</span>
           ))}
         </div>
       )}
@@ -246,20 +250,20 @@ export default function TennisMatchPage({ params }) {
         <div className="rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 mb-4">
           <div className="h-1 bg-gradient-to-r from-yellow-500 via-lime-400 to-green-500" />
           <div className="p-5">
-            <div className="text-center text-[11px] font-semibold text-zinc-500 tracking-widest uppercase mb-3">
+            <div className="text-center text-[11px] font-semibold text-zinc-400 tracking-widest uppercase mb-3">
               {m.tournament}{m.round ? ` · ${m.round}` : ""}{m.group ? ` · ${m.group}` : ""}
             </div>
             <div className="space-y-3">
               <PlayerRow p={m.p1} big />
               <div className="flex items-center justify-center">
                 {m.isLive ? <span className="text-[11px] font-bold text-white px-2 py-1 rounded-full bg-red-600 animate-pulse">🔴 {m.statusDetail || "LIVE"}</span>
-                  : m.isPre ? <span className="text-[11px] font-bold text-zinc-500">{m.date}</span>
-                  : <span className="text-[11px] font-bold text-zinc-600">FINAL</span>}
+                  : m.isPre ? <span className="text-[11px] font-bold text-zinc-400">{m.date}</span>
+                  : <span className="text-[11px] font-bold text-zinc-400">FINAL</span>}
               </div>
               <PlayerRow p={m.p2} big />
             </div>
-            {m.note && <div className="text-[11px] text-zinc-500 text-center mt-4 pt-3 border-t border-zinc-800">{m.note}</div>}
-            {m.net && <div className="text-[11px] text-zinc-600 text-center mt-2">📺 {m.net}</div>}
+            {m.note && <div className="text-[11px] text-zinc-400 text-center mt-4 pt-3 border-t border-zinc-800">{m.note}</div>}
+            {m.net && <div className="text-[11px] text-zinc-400 text-center mt-2">📺 {m.net}</div>}
           </div>
         </div>
 
@@ -267,8 +271,8 @@ export default function TennisMatchPage({ params }) {
         {rootingReady && (
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 mb-4">
             <div className="flex items-center justify-between mb-2.5">
-              <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase">🙌 {!m.isFinal ? "Who are you rooting for?" : rootingFor ? "Who fans backed" : "Who did you root for?"}</div>
-              <div className="text-[11px] text-zinc-600">{totalRoot} {totalRoot === 1 ? "fan" : "fans"}</div>
+              <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase">🙌 {!m.isFinal ? "Who are you rooting for?" : rootingFor ? "Who fans backed" : "Who did you root for?"}</div>
+              <div className="text-[11px] text-zinc-400">{totalRoot} {totalRoot === 1 ? "fan" : "fans"}</div>
             </div>
             <div className="flex h-2.5 rounded-full overflow-hidden bg-zinc-950 mb-2">
               {totalRoot > 0 ? (<><div style={{ width: `${r1pct}%`, backgroundColor: "#84cc16" }} /><div style={{ width: `${100 - r1pct}%`, backgroundColor: "#3b82f6" }} /></>) : <div className="w-full bg-zinc-800/40" />}
@@ -281,12 +285,12 @@ export default function TennisMatchPage({ params }) {
                   <button key={p.name} onClick={() => pickRooting(p.name)} aria-pressed={mine}
                     className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border-2 transition-all hover:border-zinc-600 ${mine ? "border-red-600 bg-red-600/10" : "border-zinc-800 bg-zinc-950"}`}>
                     <span className="text-xs font-bold text-white truncate">{p.short}{mine && <span className="ml-1 text-[11px] text-red-400">✓</span>}</span>
-                    <span className="text-xs font-extrabold shrink-0" style={{ color: c }}>{totalRoot > 0 ? `${pct}%` : "—"}</span>
+                    <span className="text-xs font-extrabold shrink-0" style={{ color: readable(c) }}>{totalRoot > 0 ? `${pct}%` : "—"}</span>
                   </button>
                 );
               })}
             </div>
-            {!user && <div className="text-[11px] text-zinc-600 text-center mt-2">Sign in to pick your side</div>}
+            {!user && <div className="text-[11px] text-zinc-400 text-center mt-2">Sign in to pick your side</div>}
           </div>
         )}
 
@@ -294,17 +298,17 @@ export default function TennisMatchPage({ params }) {
         <div className="grid grid-cols-2 gap-2 mb-4">
           <div className="rounded-2xl bg-gradient-to-br from-red-950/40 to-zinc-900 border border-zinc-800 p-3 flex items-center justify-between">
             <div>
-              <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase">Community</div>
-              <div className="text-[11px] text-zinc-500 mt-0.5">{communityCount} {communityCount === 1 ? "rater" : "raters"}</div>
+              <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase">Community</div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">{communityCount} {communityCount === 1 ? "rater" : "raters"}</div>
             </div>
-            <div className="w-14 h-14 flex items-center justify-center text-white font-extrabold rounded-xl text-lg shrink-0" style={{ backgroundColor: communityAvg != null ? rc(parseFloat(communityAvg)) : "rgba(63,63,70,0.4)", color: communityAvg != null ? "#fff" : "#52525b" }}>{communityAvg != null ? communityAvg : "—"}</div>
+            <div className="w-14 h-14 flex items-center justify-center font-extrabold rounded-xl text-lg shrink-0" style={{ backgroundColor: communityBg || "rgba(63,63,70,0.4)", color: communityBg ? onColor(communityBg) : "#a1a1aa" }}>{communityAvg != null ? communityAvg : "—"}</div>
           </div>
           <div className="rounded-2xl bg-zinc-900 border-2 border-zinc-800 p-3 flex items-center justify-between">
             <div>
               <div className="text-[11px] font-bold text-red-400 tracking-widest uppercase">Your Rating</div>
-              <div className="text-[11px] text-zinc-500 mt-0.5">{logged ? "Saved" : m.isPre ? "After the match" : "Rate below"}</div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">{logged ? "Saved" : m.isPre ? "After the match" : "Rate below"}</div>
             </div>
-            <div className="w-14 h-14 flex items-center justify-center font-extrabold rounded-xl text-lg shrink-0" style={{ backgroundColor: logged ? rc(rating) : "rgba(63,63,70,0.4)", color: logged ? "#fff" : "#52525b" }}>{logged ? rating : "—"}</div>
+            <div className="w-14 h-14 flex items-center justify-center font-extrabold rounded-xl text-lg shrink-0" style={{ backgroundColor: yourBg || "rgba(63,63,70,0.4)", color: yourBg ? onColor(yourBg) : "#a1a1aa" }}>{logged ? rating : "—"}</div>
           </div>
         </div>
 
@@ -313,22 +317,23 @@ export default function TennisMatchPage({ params }) {
           user ? (
             <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
               <div className="text-center mb-3">
-                <div className="text-5xl font-extrabold" style={{ color: rc(rating) }}>{rating}</div>
-                <div className="text-xs font-bold mt-1" style={{ color: rc(rating) }}>{ratingLabel(rating)}</div>
+                <div className="text-5xl font-extrabold" style={{ color: readable(rc(rating)) }}>{rating}</div>
+                <div className="text-xs font-bold mt-1" style={{ color: readable(rc(rating)) }}>{ratingLabel(rating)}</div>
               </div>
               <input type="range" min="1" max="10" step="0.5" value={rating} onChange={(e) => setRating(parseFloat(e.target.value))}
                 className="w-full h-2 rounded-full appearance-none cursor-pointer" style={{ background: `linear-gradient(to right, ${rc(rating)} ${((rating - 1) / 9) * 100}%, #27272a ${((rating - 1) / 9) * 100}%)` }} />
-              <div className="flex justify-between mt-1 mb-4"><span className="text-xs text-zinc-600">1</span><span className="text-xs text-zinc-600">10</span></div>
+              <div className="flex justify-between mt-1 mb-4"><span className="text-xs text-zinc-400">1</span><span className="text-xs text-zinc-400">10</span></div>
               <div className="text-sm font-semibold text-white text-center mb-2">Was it worth watching?</div>
+              {/* The picked answer sits on a tint of its own color, a little lighter than the card (about zinc-800) */}
               <div className="flex gap-2 justify-center mb-4">
                 {[{ v: "yes", l: "👍 Yes", c: "#22c55e" }, { v: "no", l: "👎 No", c: "#ef4444" }, { v: "meh", l: "😐 Meh", c: "#eab308" }].map((o) => (
                   <button key={o.v} onClick={() => setWorthIt(o.v)} className="px-5 py-2.5 rounded-xl text-sm font-bold"
-                    style={{ border: worthIt === o.v ? `2px solid ${o.c}` : "2px solid #27272a", backgroundColor: worthIt === o.v ? o.c + "15" : "transparent", color: worthIt === o.v ? o.c : "#71717a" }}>{o.l}</button>
+                    style={{ border: worthIt === o.v ? `2px solid ${o.c}` : "2px solid #27272a", backgroundColor: worthIt === o.v ? o.c + "15" : "transparent", color: worthIt === o.v ? readable(o.c, "#27272a") : "#a1a1aa" }}>{o.l}</button>
                 ))}
               </div>
               <textarea value={review} onChange={(e) => setReview(e.target.value)} placeholder="Write your review…" rows={3}
                 className="w-full p-3 rounded-xl bg-zinc-950 border border-zinc-800 text-white text-sm outline-none resize-none focus:border-red-600 mb-3" />
-              <button onClick={submitRating} className="w-full py-3 rounded-xl bg-green-600 text-white font-bold text-sm hover:bg-green-500 transition-colors">{logged ? "Update Rating ✓" : "Log Match ✓"}</button>
+              <button onClick={submitRating} className="w-full py-3 rounded-xl bg-green-700 text-white font-bold text-sm hover:bg-green-800 transition-colors">{logged ? "Update Rating ✓" : "Log Match ✓"}</button>
             </div>
           ) : (
             <Link href="/login" className="block text-center rounded-2xl bg-zinc-900 border-2 border-dashed border-zinc-700 p-4 mb-4 text-sm text-red-400 hover:text-red-300">Sign in to rate this match →</Link>
@@ -343,7 +348,7 @@ export default function TennisMatchPage({ params }) {
 
       {saveStatus && (
         <div className="fixed bottom-24 left-0 right-0 z-[150] flex justify-center pointer-events-none">
-          <div className={`px-5 py-2.5 rounded-full text-sm font-bold backdrop-blur-md shadow-xl ${saveStatus.startsWith("Saved") || saveStatus.includes("🙌") ? "bg-green-600/90 text-white" : saveStatus.includes("Error") ? "bg-red-600/90 text-white" : "bg-zinc-800/95 text-zinc-200"}`}>
+          <div className={`px-5 py-2.5 rounded-full text-sm font-bold backdrop-blur-md shadow-xl ${saveStatus.startsWith("Saved") || saveStatus.includes("🙌") ? "bg-green-700/95 text-white" : saveStatus.includes("Error") ? "bg-red-600/90 text-white" : "bg-zinc-800/95 text-zinc-200"}`}>
             {saveStatus.replace(" ✓", "")}
           </div>
         </div>

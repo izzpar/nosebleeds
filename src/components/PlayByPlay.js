@@ -82,7 +82,7 @@ export default function PlayByPlay({ gameId, sport, live, away, home, user, sbFe
     } catch (e) { /* optimistic state stays */ }
   };
 
-  if (plays === null) return <div className="text-center py-8 text-zinc-500 text-sm">Loading plays…</div>;
+  if (plays === null) return <div className="text-center py-8 text-zinc-400 text-sm">Loading plays…</div>;
   const shown = view === "key" ? plays.filter((p) => p.key) : plays;
 
   return (
@@ -97,7 +97,7 @@ export default function PlayByPlay({ gameId, sport, live, away, home, user, sbFe
         {live && <span className="text-[11px] text-red-400 font-bold animate-pulse">● Live · updates every 30s</span>}
       </div>
       {shown.length === 0 && (
-        <div className="text-center py-8 text-zinc-500 text-sm">{plays.length === 0 ? "No plays yet." : "No key plays yet — try All plays."}</div>
+        <div className="text-center py-8 text-zinc-400 text-sm">{plays.length === 0 ? "No plays yet." : "No key plays yet — try All plays."}</div>
       )}
       <div className="space-y-2">
         {shown.slice(0, 150).map((p) => {
@@ -106,7 +106,7 @@ export default function PlayByPlay({ gameId, sport, live, away, home, user, sbFe
           return (
             <div key={p.id} className={`rounded-xl p-3 border ${p.scoring ? "bg-red-950/30 border-red-900/50" : "bg-zinc-900 border-zinc-800"}`}>
               <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] font-bold text-zinc-500 uppercase tracking-wide">{p.when}</span>
+                <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wide">{p.when}</span>
                 {p.scoring && p.away != null && (
                   <span className="text-[11px] font-extrabold text-white">{away.abbr} {p.away} – {p.home} {home.abbr}</span>
                 )}

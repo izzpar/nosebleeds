@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { myGroups } from "@/lib/groups";
+import { readable } from "@/lib/colors";
 
 function rc(r) {
   const n = Math.round(r);
@@ -36,13 +37,13 @@ export default function GroupRatings({ gameId, user }) {
   if (!rows.length) return null;
   return (
     <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 mb-3 space-y-1.5">
-      <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase">Your groups</div>
+      <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase">Your groups</div>
       {rows.map((g) => (
         <Link key={g.id} href={`/groups/${g.id}`} className="flex items-center gap-2">
           <span className="text-lg">{g.emoji}</span>
           <span className="flex-1 text-sm font-bold text-white truncate">{g.name}</span>
-          <span className="text-xs text-zinc-500">{g.n} rated</span>
-          <span className="w-10 text-right text-base font-extrabold" style={{ color: rc(g.avg) }}>{g.avg.toFixed(1)}</span>
+          <span className="text-xs text-zinc-400">{g.n} rated</span>
+          <span className="w-10 text-right text-base font-extrabold" style={{ color: readable(rc(g.avg)) }}>{g.avg.toFixed(1)}</span>
         </Link>
       ))}
     </div>

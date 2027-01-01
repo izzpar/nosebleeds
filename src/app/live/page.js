@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { fetchTennisMatches } from "@/lib/tennis";
+import { onColor } from "@/lib/colors";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const TEAM_SPORTS = [
@@ -93,19 +94,19 @@ export default function LivePage() {
 
       <div className="max-w-2xl mx-auto px-4 pt-4">
         <div className="flex items-center justify-between mb-3">
-          <div className="text-xs text-zinc-500">{loading ? "Checking every sport…" : `${games.length} game${games.length === 1 ? "" : "s"} in progress`}</div>
-          {updatedAt && <div className="text-[10px] text-zinc-600">updated {updatedAt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })} · auto-refreshes</div>}
+          <div className="text-xs text-zinc-400">{loading ? "Checking every sport…" : `${games.length} game${games.length === 1 ? "" : "s"} in progress`}</div>
+          {updatedAt && <div className="text-[10px] text-zinc-400">updated {updatedAt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })} · auto-refreshes</div>}
         </div>
 
         {loading && games.length === 0 && (
-          <div className="text-center py-16 text-zinc-500">Loading live games…</div>
+          <div className="text-center py-16 text-zinc-400">Loading live games…</div>
         )}
 
         {!loading && games.length === 0 && (
           <div className="text-center py-16">
             <div className="text-5xl mb-3">😴</div>
             <div className="text-base font-bold text-white">Nothing live right now</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">No games in progress across any sport. Check back at game time.</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">No games in progress across any sport. Check back at game time.</div>
             <Link href="/?tab=games" className="inline-block mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</Link>
           </div>
         )}
@@ -116,10 +117,10 @@ export default function LivePage() {
               <div className="h-[3px]" style={{ background: g.kind === "tennis" ? "linear-gradient(90deg,#eab308,#84cc16)" : `linear-gradient(90deg, ${g.away.color} 50%, ${g.home.color} 50%)` }} />
               <div className="p-3.5">
                 <div className="flex justify-between items-center mb-2">
-                  <span className="text-[10px] font-bold text-zinc-500 tracking-wide uppercase truncate">
+                  <span className="text-[10px] font-bold text-zinc-400 tracking-wide uppercase truncate">
                     {g.emoji} {g.kind === "tennis" ? `${g.tournament}${g.round ? " · " + g.round : ""}` : g.sport.toUpperCase()}{g.net ? ` · ${g.net}` : ""}
                   </span>
-                  <span className="text-[9px] px-2 py-0.5 rounded-full bg-red-600 text-white font-bold animate-pulse shrink-0">🔴 {g.statusDetail}</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-600 text-white font-bold animate-pulse shrink-0">🔴 {g.statusDetail}</span>
                 </div>
                 {g.kind === "tennis" ? (
                   <>
@@ -135,7 +136,7 @@ export default function LivePage() {
                   <>
                     {[g.away, g.home].map((team, i) => (
                       <div key={i} className="flex items-center gap-2.5 mb-1.5 last:mb-0">
-                        {team.logo ? <img src={team.logo} alt={team.abbr} className="w-7 h-7 object-contain" /> : <div className="w-7 h-7 rounded-lg flex items-center justify-center text-white text-[9px] font-bold" style={{ backgroundColor: team.color }}>{team.abbr}</div>}
+                        {team.logo ? <img src={team.logo} alt={team.abbr} className="w-7 h-7 object-contain" /> : <div className="w-7 h-7 rounded-lg flex items-center justify-center text-[10px] font-bold" style={{ backgroundColor: team.color, color: onColor(team.color) }}>{team.abbr}</div>}
                         <span className="flex-1 text-sm text-white truncate">{team.name}</span>
                         <span className="text-xl font-extrabold tabular-nums text-white">{team.score}</span>
                       </div>

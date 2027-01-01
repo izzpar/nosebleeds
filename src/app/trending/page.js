@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
+import { onColor, rankColor } from "@/lib/colors";
 
 function rc(r) {
   const n = Math.round(r);
@@ -17,6 +18,9 @@ function rc(r) {
   return "#15803d";
 }
 const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒", tennis: "🎾" };
+// Sports that have a page to open. Ratings from anything else are left out
+// because there is nowhere to send the tap.
+const LINKABLE = Object.keys(SPORT_EMOJI);
 const WINDOWS = [
   { id: 1, label: "24h" },
   { id: 2, label: "48h" },
@@ -47,15 +51,22 @@ export default function TrendingPage() {
       setLoading(true);
       try {
         const since = new Date(Date.now() - days * 86400000).toISOString();
-        const rows = await sbJson(await sbFetch(`ratings?public=eq.true&rating=not.is.null&created_at=gte.${since}&order=created_at.desc&limit=600&select=game_id,sport,away_team,home_team,away_score,home_score,rating,created_at`));
+        const rows = await sbJson(await sbFetch(`ratings?public=eq.true&rating=not.is.null&created_at=gte.${since}&order=created_at.desc&limit=600&select=game_id,sport,game_date,away_team,home_team,away_score,home_score,rating,created_at`));
         if (cancelled) return;
         const byGame = {};
         rows.forEach((r) => {
-          if (!byGame[r.game_id]) byGame[r.game_id] = { game_id: r.game_id, sport: r.sport, away_team: r.away_team, home_team: r.home_team, away_score: r.away_score, home_score: r.home_score, count: 0, sum: 0 };
-          const g = byGame[r.game_id];
+          if (r.sport && !LINKABLE.includes(r.sport)) return;
+          // Group by sport + id: ESPN reuses event ids across leagues.
+          const k = `${r.sport || "nfl"}:${r.game_id}`;
+          if (!byGame[k]) byGame[k] = { game_id: r.game_id, sport: r.sport, game_date: r.game_date, away_team: r.away_team, home_team: r.home_team, away_score: r.away_score, home_score: r.home_score, count: 0, sum: 0 };
+          const g = byGame[k];
+          // Rows can lack team names: take names and score from one that has them.
+          if (!(g.away_team && g.home_team) && r.away_team && r.home_team) Object.assign(g, { game_date: r.game_date, away_team: r.away_team, home_team: r.home_team, away_score: r.away_score, home_score: r.home_score });
           g.count++; g.sum += parseFloat(r.rating);
         });
         const list = Object.values(byGame)
+          // A game nobody named cannot be shown or opened, so it is not ranked.
+          .filter((g) => g.away_team && g.home_team)
           .map((g) => ({ ...g, avg: g.sum / g.count }))
           .sort((a, b) => b.count - a.count || b.avg - a.avg)
           .slice(0, 25);
@@ -66,7 +77,8 @@ export default function TrendingPage() {
     return () => { cancelled = true; };
   }, [days]);
 
-  const gh = (g) => (g.sport === "tennis" ? `/tennis/${g.game_id}` : g.sport && g.sport !== "nfl" ? `/game/${g.game_id}?sport=${g.sport}` : `/game/${g.game_id}`);
+  // The tennis page finds a match by its date, so pass the date along when we have it.
+  const gh = (g) => (g.sport === "tennis" ? `/tennis/${g.game_id}${g.game_date ? `?d=${g.game_date}` : ""}` : g.sport && g.sport !== "nfl" ? `/game/${g.game_id}?sport=${g.sport}` : `/game/${g.game_id}`);
 
   return (
     <div className="min-h-screen pb-24">
@@ -79,36 +91,36 @@ export default function TrendingPage() {
       </div>
 
       <div className="max-w-2xl mx-auto px-4 pt-4">
-        <p className="text-xs text-zinc-500 mb-3">The most-rated games across every sport.</p>
+        <p className="text-xs text-zinc-400 mb-3">The most-rated games across every sport.</p>
         <div className="flex gap-1.5 mb-4">
           {WINDOWS.map((w) => (
             <button key={w.id} onClick={() => setDays(w.id)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all ${days === w.id ? "bg-red-600 text-white" : "bg-zinc-900 text-zinc-500 border border-zinc-800"}`}>
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all ${days === w.id ? "bg-red-600 text-white" : "bg-zinc-900 text-zinc-400 border border-zinc-800"}`}>
               {w.label}
             </button>
           ))}
         </div>
 
-        {loading && <div className="text-center py-16 text-zinc-500">Loading trending…</div>}
+        {loading && <div className="text-center py-16 text-zinc-400">Loading trending…</div>}
 
         {!loading && games.length === 0 && (
           <div className="text-center py-16">
             <div className="text-5xl mb-3">📭</div>
             <div className="text-base font-bold text-white">Nothing trending yet</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">No games have been rated in this window. Be the first to rate one.</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">No games have been rated in this window. Be the first to rate one.</div>
             <Link href="/?tab=games" className="inline-block mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</Link>
           </div>
         )}
 
         {games.map((g, i) => (
-          <Link key={g.game_id} href={gh(g)} className="block">
+          <Link key={`${g.sport || "nfl"}:${g.game_id}`} href={gh(g)} className="block">
             <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-              <span className="text-lg font-extrabold w-6 text-center shrink-0" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+              <span className="text-lg font-extrabold w-6 text-center shrink-0" style={{ color: rankColor(i) }}>{i + 1}</span>
               <div className="flex-1 min-w-0">
                 <div className="text-sm font-bold text-white truncate">{SPORT_EMOJI[g.sport] || ""} {g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
-                <div className="text-[10px] text-zinc-500">🔥 {g.count} {g.count === 1 ? "rating" : "ratings"} in this window</div>
+                <div className="text-[10px] text-zinc-400">🔥 {g.count} {g.count === 1 ? "rating" : "ratings"} in this window</div>
               </div>
-              <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg) }}>{g.avg.toFixed(1)}</div>
+              <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg), color: onColor(rc(g.avg)) }}>{g.avg.toFixed(1)}</div>
             </div>
           </Link>
         ))}

@@ -21,7 +21,10 @@ export default function Nav({ tab, setTab }) {
 
   const handleTabClick = (t) => {
     if (t.id === "profile" && !user) {
-      router.push("/login");
+      // Already on the login page: a tap on Login means "sign in", and replace
+      // adds no history entry for the same page.
+      if (pathname === "/login") router.replace("/login?mode=signin");
+      else router.push("/login");
       return;
     }
     if (t.route) {
@@ -50,7 +53,7 @@ export default function Nav({ tab, setTab }) {
             onClick={() => handleTabClick(t)}
             aria-current={isActive(t) ? "page" : undefined}
             className={`flex-1 min-h-[52px] py-2 px-0.5 flex flex-col items-center justify-center transition-colors ${
-              isActive(t) ? "text-red-500" : "text-zinc-500 hover:text-zinc-300"
+              isActive(t) ? "text-red-500" : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
             <Icon name={t.icon} className="w-[18px] h-[18px]" strokeWidth={isActive(t) ? 2.4 : 2} />
