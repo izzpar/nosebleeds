@@ -4,6 +4,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import { Icon } from "@/components/ui";
 import { useAuth } from "@/components/AuthProvider";
+import { settleMyPicks } from "@/lib/sbrest";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
@@ -192,102 +193,11 @@ export default function PredictionsPage() {
   // For each pending pick whose game has started, fetch the game result and
   // determine won/lost/push. Returns the number of picks newly settled.
   async function settlePicks(picks) {
+    // Results are written only by the server (/api/settle); the database
+    // refuses result changes from browsers.
     const now = Date.now();
-    // Only attempt picks whose game should have finished (locked + buffer)
-    const toCheck = picks.filter(p =>
-      p.status === "pending" &&
-      p.locks_at &&
-      new Date(p.locks_at).getTime() < now
-    );
-    if (toCheck.length === 0) return 0;
-
-    // Group by game so we fetch each game's summary only once
-    const byGame = {};
-    toCheck.forEach(p => {
-      if (!byGame[p.game_id]) byGame[p.game_id] = { sport: p.sport, picks: [] };
-      byGame[p.game_id].picks.push(p);
-    });
-
-    let settledCount = 0;
-
-    for (const gameId of Object.keys(byGame)) {
-      const { sport: gSport, picks: gPicks } = byGame[gameId];
-      try {
-        const sportPath = SPORT_PATHS[gSport] || SPORT_PATHS.nfl;
-        const r = await fetch(`${ESPN_BASE}/${sportPath}/summary?event=${gameId}`);
-        if (!r.ok) continue;
-        const d = await r.json();
-        const comp = d.header?.competitions?.[0];
-        const status = comp?.status?.type;
-        // Only settle if the game is actually complete
-        if (!status?.completed) continue;
-
-        const competitors = comp?.competitors || [];
-        const homeC = competitors.find(c => c.homeAway === "home");
-        const awayC = competitors.find(c => c.homeAway === "away");
-        if (!homeC || !awayC) continue;
-
-        const homeScore = parseInt(homeC.score, 10);
-        const awayScore = parseInt(awayC.score, 10);
-        const homeAbbr = homeC.team?.abbreviation;
-        const awayAbbr = awayC.team?.abbreviation;
-        const winnerAbbr = homeC.winner ? homeAbbr : awayC.winner ? awayAbbr : null;
-
-        for (const pick of gPicks) {
-          let result = null; // 'won' | 'lost' | 'push'
-
-          if (pick.pick_type === "winner") {
-            if (!winnerAbbr) result = "push"; // tie (rare)
-            else result = pick.pick_value === winnerAbbr ? "won" : "lost";
-          } else if (pick.pick_type === "ats") {
-            // pick.line is the spread magnitude; pick_value is the team taken.
-            // Determine the picked team's margin, then apply the spread.
-            const pickedIsHome = pick.pick_value === homeAbbr;
-            const pickedScore = pickedIsHome ? homeScore : awayScore;
-            const oppScore = pickedIsHome ? awayScore : homeScore;
-            const margin = pickedScore - oppScore;
-            // pick_label encodes the line direction, e.g. "KC -1.5" or "DEN +1.5"
-            const lineMatch = (pick.pick_label || "").match(/([+-]\d+(?:\.\d+)?)\s*$/);
-            const signedLine = lineMatch ? parseFloat(lineMatch[1]) : 0;
-            const adjusted = margin + signedLine;
-            if (adjusted > 0) result = "won";
-            else if (adjusted < 0) result = "lost";
-            else result = "push";
-          }
-
-          if (result) {
-            // Units: a loss is always -1. A win pays out by the odds.
-            // Moneyline picks use the stored moneyline; ATS picks use standard -110.
-            let units = 0;
-            if (result === "won") {
-              if (pick.pick_type === "winner" && pick.moneyline != null) {
-                const ml = pick.moneyline;
-                units = ml > 0 ? ml / 100 : 100 / Math.abs(ml);
-              } else {
-                // ATS or moneyline w/o stored odds → standard -110
-                units = 100 / 110;
-              }
-            } else if (result === "lost") {
-              units = -1;
-            } // push → 0
-            units = Math.round(units * 100) / 100;
-
-            const patch = await sbFetch(`predictions?id=eq.${pick.id}`, {
-              method: "PATCH",
-              body: JSON.stringify({
-                status: result, units, settled_at: new Date().toISOString(),
-                result_away: `${awayAbbr} ${awayScore}`,
-                result_home: `${homeAbbr} ${homeScore}`,
-              }),
-            });
-            if (patch.ok) settledCount++;
-          }
-        }
-      } catch (e) {
-        console.error("Settle game", gameId, e);
-      }
-    }
-    return settledCount;
+    const due = picks.some((p) => p.status === "pending" && p.locks_at && new Date(p.locks_at).getTime() < now);
+    return due ? settleMyPicks() : 0;
   }
 
   // Manual "check results" — settle on demand

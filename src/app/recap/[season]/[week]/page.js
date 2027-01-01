@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, use } from "react";
+import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
@@ -182,7 +183,7 @@ export default function RecapPage({ params }) {
 
   // Distinguish previous/next week navigation
   const prevWeek = weekNum > 1 ? weekNum - 1 : null;
-  const nextWeek = weekNum < 18 ? weekNum + 1 : null;
+  const nextWeek = weekNum < 22 ? weekNum + 1 : null;
 
   if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-500">Loading recap...</div>;
 
@@ -192,7 +193,7 @@ export default function RecapPage({ params }) {
       <div className="sticky top-0 z-50 backdrop-blur-xl bg-[#09090b]/90 border-b border-zinc-800">
         <div className="max-w-2xl mx-auto px-4 py-3 flex items-center gap-3">
           <Link href="/?tab=games" className="text-zinc-400 hover:text-white text-sm font-medium">← Back</Link>
-          <h1 className="text-sm font-bold text-white flex-1 text-center">📰 Week {weekNum} Recap</h1>
+          <h1 className="text-sm font-bold text-white flex-1 text-center">📰 {nflWeekLabel(weekNum, true)} Recap</h1>
           <div className="w-12" />
         </div>
       </div>
@@ -201,7 +202,7 @@ export default function RecapPage({ params }) {
         {/* Hero card */}
         <div className="rounded-2xl overflow-hidden bg-gradient-to-br from-red-900/40 via-zinc-900 to-zinc-900 border border-zinc-800 p-5 mb-4 text-center">
           <div className="text-[10px] font-bold text-red-400 tracking-widest uppercase mb-1">{seasonNum} NFL Season</div>
-          <div className="text-3xl font-extrabold text-white">Week {weekNum} Recap</div>
+          <div className="text-3xl font-extrabold text-white">{nflWeekLabel(weekNum, true)} Recap</div>
           <div className="text-xs text-zinc-500 mt-1">{ratings.length} {ratings.length === 1 ? "rating" : "ratings"} · {comments.length} {comments.length === 1 ? "comment" : "comments"} · {allGames.length} {allGames.length === 1 ? "game" : "games"}</div>
         </div>
 
@@ -209,7 +210,7 @@ export default function RecapPage({ params }) {
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center">
             <div className="text-5xl mb-3">🌱</div>
             <div className="text-base font-bold text-white">No ratings for this week yet</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Once people start rating Week {weekNum} games, the recap will fill in here</div>
+            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Once people start rating {nflWeekLabel(weekNum, true)} games, the recap will fill in here</div>
             <Link href="/?tab=games" className="inline-block mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</Link>
           </div>
         ) : (
@@ -426,11 +427,11 @@ export default function RecapPage({ params }) {
         {/* Navigation */}
         <div className="flex gap-2 mt-6">
           {prevWeek ? (
-            <Link href={`/recap/${seasonNum}/${prevWeek}`} className="flex-1 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-semibold text-sm text-center hover:bg-zinc-800">← Week {prevWeek}</Link>
+            <Link href={`/recap/${seasonNum}/${prevWeek}`} className="flex-1 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-semibold text-sm text-center hover:bg-zinc-800">← {nflWeekLabel(prevWeek, true)}</Link>
           ) : <div className="flex-1" />}
           <Link href={`/recap`} className="flex-1 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-semibold text-sm text-center hover:bg-zinc-800">All Recaps</Link>
           {nextWeek ? (
-            <Link href={`/recap/${seasonNum}/${nextWeek}`} className="flex-1 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-semibold text-sm text-center hover:bg-zinc-800">Week {nextWeek} →</Link>
+            <Link href={`/recap/${seasonNum}/${nextWeek}`} className="flex-1 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 font-semibold text-sm text-center hover:bg-zinc-800">{nflWeekLabel(nextWeek, true)} →</Link>
           ) : <div className="flex-1" />}
         </div>
       </div>

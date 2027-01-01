@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, use } from "react";
+import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 
@@ -101,7 +102,7 @@ export default function ListPage({ params }) {
                 <span className="text-sm font-extrabold w-6 text-center text-zinc-600 shrink-0">{i + 1}</span>
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-bold text-white">{gm.away_team} {gm.away_score} — {gm.home_team} {gm.home_score}</div>
-                  <div className="text-[10px] text-zinc-500">{gm.week ? `Wk ${gm.week} · ` : ""}{gm.season || ""}</div>
+                  <div className="text-[10px] text-zinc-500">{gm.week ? `${nflWeekLabel(gm.week)} · ` : ""}{gm.season || ""}</div>
                 </div>
                 <span className="text-zinc-600 text-xs shrink-0">→</span>
               </div>

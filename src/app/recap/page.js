@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
+import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 
@@ -99,7 +100,7 @@ export default function AllRecaps() {
           <Link key={`${w.season}-${w.week}`} href={`/recap/${w.season}/${w.week}`} className="block">
             <div className="flex items-center gap-3 p-4 rounded-2xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
               <div className="flex-1">
-                <div className="text-base font-bold text-white">Week {w.week} · {w.season}</div>
+                <div className="text-base font-bold text-white">{nflWeekLabel(w.week, true)} · {w.season}</div>
                 <div className="text-[10px] text-zinc-500 mt-0.5">{w.gameCount} {w.gameCount === 1 ? "game" : "games"} · {w.count} {w.count === 1 ? "rating" : "ratings"}</div>
               </div>
               <div className="text-right">

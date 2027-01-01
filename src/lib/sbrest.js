@@ -55,3 +55,16 @@ export async function sbInsert(table, body) {
   });
   return { res, rows: await sbJson(res) };
 }
+
+// Ask the server to settle this user's finished picks (pick'em + streak).
+// Results are only ever written server-side. Returns how many were settled.
+export async function settleMyPicks() {
+  try {
+    const tokenKey = Object.keys(localStorage).find((k) => k.includes("auth-token"));
+    const token = tokenKey ? JSON.parse(localStorage.getItem(tokenKey))?.access_token : null;
+    if (!token) return 0;
+    const r = await fetch("/api/settle", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+    if (!r.ok) return 0;
+    return (await r.json())?.settled || 0;
+  } catch (e) { return 0; }
+}

@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, use } from "react";
+import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import { useAuth } from "@/components/AuthProvider";
 import Nav from "@/components/Nav";
@@ -274,7 +275,7 @@ export default function PublicProfile({ params }) {
                   <Bdg r={parseFloat(r.rating)} />
                   <div className="flex-1">
                     <div className="text-sm font-bold text-white">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
-                    <div className="text-[10px] text-zinc-500">Wk {r.week || "?"} · {r.season || ""}</div>
+                    <div className="text-[10px] text-zinc-500">{nflWeekLabel(r.week)} · {r.season || ""}</div>
                   </div>
                 </div>
               </Link>
@@ -297,7 +298,7 @@ export default function PublicProfile({ params }) {
                 <Bdg r={parseFloat(r.rating)} />
                 <div className="flex-1">
                   <div className="text-sm font-bold text-white">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
-                  <div className="text-[10px] text-zinc-500">Wk {r.week || "?"} · {r.season || ""}</div>
+                  <div className="text-[10px] text-zinc-500">{nflWeekLabel(r.week)} · {r.season || ""}</div>
                   {r.review && <div className="text-xs text-zinc-400 italic mt-1">&quot;{r.review}&quot;</div>}
                   <div className="flex gap-2 mt-1 flex-wrap">
                     {r.mvp && <span className="text-[10px] text-green-400">🌟 {r.mvp}</span>}
