@@ -139,3 +139,7 @@ drop policy if exists "group_messages members post" on public.group_messages;
 create policy "group_messages members post" on public.group_messages for insert with check (auth.uid() = user_id and public.is_group_member(group_id));
 drop policy if exists "group_messages own delete" on public.group_messages;
 create policy "group_messages own delete" on public.group_messages for delete using (auth.uid() = user_id);
+
+-- Only signed-in users may create or join groups (the functions also check this themselves).
+revoke execute on function public.create_group(text, text), public.join_group(text) from public, anon;
+grant execute on function public.create_group(text, text), public.join_group(text) to authenticated;
