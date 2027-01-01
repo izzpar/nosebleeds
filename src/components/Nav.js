@@ -3,7 +3,9 @@ import { useAuth } from "@/components/AuthProvider";
 import { useRouter, usePathname } from "next/navigation";
 import { Icon } from "@/components/ui";
 
-export default function Nav({ tab, setTab }) {
+// onLoginTab (optional): the login page passes it, to handle a tap on the Login
+// tab itself.
+export default function Nav({ tab, setTab, onLoginTab }) {
   const { user } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -21,10 +23,10 @@ export default function Nav({ tab, setTab }) {
 
   const handleTabClick = (t) => {
     if (t.id === "profile" && !user) {
-      // Already on the login page: a tap on Login means "sign in", and replace
-      // adds no history entry for the same page.
-      if (pathname === "/login") router.replace("/login?mode=signin");
-      else router.push("/login");
+      // Already on the login page: the form switches to "sign in" by itself.
+      // No navigation, so every tap works and the address keeps its ?next=.
+      if (pathname === "/login" && onLoginTab) { onLoginTab(); return; }
+      router.push("/login");
       return;
     }
     if (t.route) {

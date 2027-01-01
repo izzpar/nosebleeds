@@ -6,6 +6,7 @@ import { Icon } from "@/components/ui";
 import { useAuth } from "@/components/AuthProvider";
 import { settleMyPicks } from "@/lib/sbrest";
 import { onColor, readable } from "@/lib/colors";
+import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
@@ -272,7 +273,9 @@ export default function PredictionsPage() {
         sport: game.sport,
         mode: "pickem",
         game_id: game.id,
-        game_date: game.date ? game.date.slice(0, 10) : null,
+        // The day the game is played in US Eastern time, not the UTC day: an
+        // evening game is already "tomorrow" in UTC.
+        game_date: game.date ? (gameDay(game.date) || game.date.slice(0, 10)) : null,
         pick_type: pickType,
         pick_value: pickValue,
         pick_label: pickLabel,
@@ -303,11 +306,12 @@ export default function PredictionsPage() {
         setMyPicks(refreshed);
         setToast(existingThisGame ? "Pick updated" : "Pick locked in");
       } else {
-        const t = await res.text();
-        setToast(`Error: ${t.substring(0, 60)}`);
+        console.error("Pick save:", res.status, (await res.text()).substring(0, 200));
+        setToast("Couldn't save your pick. Try again.");
       }
     } catch (e) {
-      setToast(`Error: ${e.message}`);
+      console.error("Pick save:", e);
+      setToast("Couldn't save your pick. Try again.");
     }
     setSaving(null);
     setTimeout(() => setToast(""), 2000);

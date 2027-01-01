@@ -4,6 +4,7 @@ import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { onColor, readable, rankColor } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
 
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
 const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒" };
@@ -101,7 +102,7 @@ export default function TeamPage({ params }) {
       <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
         {rank != null && <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(rank) }}>{rank + 1}</span>}
         <div className="flex-1 min-w-0">
-          <div className="text-sm font-bold text-white">{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
+          <div className="text-sm font-bold text-white">{bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
           <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{sport === "nfl" && g.week ? ` · ${nflWeekLabel(g.week)}` : g.season ? ` · ${g.season}` : ""}</div>
         </div>
         <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg), color: onColor(rc(g.avg)) }}>{g.avg.toFixed(1)}</div>

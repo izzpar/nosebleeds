@@ -7,6 +7,7 @@ import Nav from "@/components/Nav";
 import { supabase } from "@/lib/supabase";
 import { groupById, groupMembers, groupMessages, postGroupMessage, leaveGroup, inviteUrl } from "@/lib/groups";
 import { readable } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
 
 function rc(r) {
   const n = Math.round(r);
@@ -149,7 +150,7 @@ export default function GroupPage({ params }) {
               <div className="rounded-2xl p-3 mb-3 bg-gradient-to-r from-green-900/40 to-zinc-900 border border-green-800/50">
                 <div className="text-[11px] font-bold text-green-300 tracking-widest uppercase">Group&apos;s game of the week</div>
                 <div className="flex items-center justify-between mt-1">
-                  <span className="text-sm font-bold text-white">{week.top.away_team} {week.top.away_score}–{week.top.home_score} {week.top.home_team}</span>
+                  <span className="text-sm font-bold text-white">{bareMatchup(week.top.away_team, week.top.away_score, week.top.home_team, week.top.home_score, week.top.sport) || <>{week.top.away_team} {week.top.away_score}–{week.top.home_score} {week.top.home_team}</>}</span>
                   <span className="text-lg font-extrabold" style={{ color: readable(rc(week.top.s / week.top.n)) }}>{(week.top.s / week.top.n).toFixed(1)}</span>
                 </div>
               </div>

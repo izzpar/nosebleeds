@@ -16,7 +16,18 @@ export default function OpengraphImage() {
           color: "white", padding: "0 80px",
         }}
       >
-        <div style={{ fontSize: 120, marginBottom: 8 }}>🩸</div>
+        {/* The site's drop mark, the same shape as components/Logo.js (which
+            uses a hook, so it cannot be rendered in here). */}
+        <svg width="72" height="120" viewBox="148 82 216 360" style={{ marginBottom: 24 }}>
+          <defs>
+            <linearGradient id="drop" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#ef4444" />
+              <stop offset="100%" stopColor="#b91c1c" />
+            </linearGradient>
+          </defs>
+          <path d="M256 84 C 206 196 150 268 150 334 A 106 106 0 1 0 362 334 C 362 268 306 196 256 84 Z" fill="url(#drop)" />
+          <ellipse cx="218" cy="318" rx="26" ry="40" fill="#ffffff" opacity="0.25" />
+        </svg>
         <div style={{ fontSize: 84, fontWeight: 800, letterSpacing: -2 }}>The Nosebleeds</div>
         <div style={{ fontSize: 40, fontWeight: 700, color: "#fca5a5", marginTop: 8 }}>Rate Every Game</div>
         <div style={{ fontSize: 30, color: "#a1a1aa", marginTop: 24 }}>

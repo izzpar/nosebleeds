@@ -114,7 +114,9 @@ export default function GameCard({ game: g, logged, myRating, onQuickRate, group
   const crowdAvg = Number(community?.avg);
   const showCrowd = !g.isPre && crowdCount > 0 && Number.isFinite(crowdAvg) && crowdAvg > 0;
   const crowdShown = showCrowd ? Math.min(crowdAvg, 10).toFixed(1) : "";
-  const crowdBg = showCrowd ? avgColor(crowdAvg) : ""; // averages share one scale across the app
+  // Averages share one scale across the app. Colored by the number as printed,
+  // so the square can never disagree with the figure inside it at a step.
+  const crowdBg = showCrowd ? avgColor(Number(crowdShown)) : "";
   const myBg = myRating != null ? rc(myRating) : "";
 
   const [open, setOpen] = useState(false);
@@ -145,7 +147,12 @@ export default function GameCard({ game: g, logged, myRating, onQuickRate, group
       if (onQuickRate(g, draft) === false) { clearTimeout(unstick.current); setSaving(false); }
       return;
     }
-    try { await onQuickRate(g, draft); } finally { setSaving(false); setOpen(false); }
+    // The parent answers false when the rating was not stored (it says so
+    // itself). The panel then stays open with the chosen number, ready to try
+    // again. Any other answer, including none at all, closes it.
+    let ok;
+    try { ok = await onQuickRate(g, draft); } finally { setSaving(false); }
+    if (ok !== false) setOpen(false);
   };
 
   return (

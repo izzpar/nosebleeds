@@ -13,6 +13,18 @@ import { sbFetch, sbJson } from "@/lib/sbrest";
 // percent-encoded. Decode it once so the lookup can encode it exactly once.
 const plainHandle = (h) => { try { return decodeURIComponent(h); } catch (e) { return h; } };
 
+// A read with no sign-in attached, the way a signed-out visitor sends it.
+// (sbFetch always attaches the saved sign-in when there is one.)
+const anonFetch = (path, options = {}) =>
+  fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/${path}`, {
+    ...options,
+    headers: {
+      apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+  });
+
 // Rows written before the sport column existed are NFL.
 const rowSport = (r) => r.sport || "nfl";
 
@@ -97,7 +109,13 @@ export default function PublicProfile({ params }) {
       let found = false; // this run has the profile row
       try {
         // Look up profile by handle
-        const pRes = await sbFetch(`profiles?handle=eq.${encodeURIComponent(plainHandle(handle).toLowerCase())}&select=*`);
+        const profilePath = `profiles?handle=eq.${encodeURIComponent(plainHandle(handle).toLowerCase())}&select=*`;
+        // Profiles are public. A saved sign-in that has expired and cannot be
+        // renewed gets 401 for every request, so when that happens read the
+        // rest of this page the way a signed-out visitor does.
+        let read = sbFetch;
+        let pRes = await read(profilePath);
+        if (pRes.status === 401) { read = anonFetch; pRes = await read(profilePath); }
         if (cancelled) return;
         // Check ok before reading rows: sbJson turns an error body into a
         // one-item list, which would pass for a profile.
@@ -114,26 +132,26 @@ export default function PublicProfile({ params }) {
         setProfile(profileData);
 
         // Load public ratings for this user. A failed request shows none.
-        const rRes = await sbFetch(`ratings?user_id=eq.${profileData.user_id}&public=eq.true&rating=not.is.null&order=created_at.desc&select=*`);
+        const rRes = await read(`ratings?user_id=eq.${profileData.user_id}&public=eq.true&rating=not.is.null&order=created_at.desc&select=*`);
         const ratingsData = rRes.ok ? await sbJson(rRes) : [];
         setRatings(ratingsData);
 
         // Load follow counts
-        const fcRes = await sbFetch(`follows?following_id=eq.${profileData.user_id}&select=id`, { headers: { "Prefer": "count=exact" } });
+        const fcRes = await read(`follows?following_id=eq.${profileData.user_id}&select=id`, { headers: { "Prefer": "count=exact" } });
         const fCount = parseInt(fcRes.headers.get("content-range")?.split("/")[1] || "0");
         setFollowerCount(fCount || 0);
-        const gcRes = await sbFetch(`follows?follower_id=eq.${profileData.user_id}&select=id`, { headers: { "Prefer": "count=exact" } });
+        const gcRes = await read(`follows?follower_id=eq.${profileData.user_id}&select=id`, { headers: { "Prefer": "count=exact" } });
         const gCount = parseInt(gcRes.headers.get("content-range")?.split("/")[1] || "0");
         setFollowingCount(gCount || 0);
 
         // Reputation inputs: comments posted + reactions received
         try {
-          const cmRes = await sbFetch(`comments?user_id=eq.${profileData.user_id}&select=id`);
+          const cmRes = await read(`comments?user_id=eq.${profileData.user_id}&select=id`);
           const myComments = await cmRes.json();
           const cIds = Array.isArray(myComments) ? myComments.map((c) => c.id) : [];
           setCommentsPosted(cIds.length);
           if (cIds.length > 0) {
-            const rxRes = await sbFetch(`comment_reactions?comment_id=in.(${cIds.join(",")})&select=user_id`);
+            const rxRes = await read(`comment_reactions?comment_id=in.(${cIds.join(",")})&select=user_id`);
             const rx = await rxRes.json();
             setLikesReceived((Array.isArray(rx) ? rx : []).filter((r) => r.user_id !== profileData.user_id).length);
           }
@@ -141,13 +159,13 @@ export default function PublicProfile({ params }) {
 
         // Am I following them? + taste match
         if (user && user.id !== profileData.user_id) {
-          const fcheckRes = await sbFetch(`follows?follower_id=eq.${user.id}&following_id=eq.${profileData.user_id}&select=id`);
+          const fcheckRes = await read(`follows?follower_id=eq.${user.id}&following_id=eq.${profileData.user_id}&select=id`);
           const fcheckArr = await fcheckRes.json();
           setIsFollowing(fcheckArr && fcheckArr.length > 0);
 
           // Taste match + head-to-head: compare ratings on games both have rated
           try {
-            const myRes = await sbFetch(`ratings?user_id=eq.${user.id}&rating=not.is.null&select=game_id,rating`);
+            const myRes = await read(`ratings?user_id=eq.${user.id}&rating=not.is.null&select=game_id,rating`);
             const mine = await myRes.json();
             // Matched on the game id alone. A person has one row per game, and
             // the sport on an older row can be wrong (non-NFL games opened
@@ -213,7 +231,7 @@ export default function PublicProfile({ params }) {
   if (notFound) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-4">
       <div className="text-5xl">🤷</div>
-      <div className="text-base font-bold text-white">User @{handle} not found</div>
+      <div className="text-base font-bold text-white">User @{plainHandle(handle)} not found</div>
       <Link href="/?tab=games" className="text-sm text-red-400 hover:text-red-300">← Back to The Nosebleeds</Link>
     </div>
   );

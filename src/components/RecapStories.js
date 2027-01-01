@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { onColor, readable } from "@/lib/colors";
 import Logo from "@/components/Logo";
+import { bareMatchup } from "@/lib/scoreLine";
 
 function rc(r) {
   const n = Math.round(r);
@@ -35,7 +36,8 @@ export default function RecapStories({ logs, name, sbFetch, sbJson, onClose }) {
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const score = (l) => `${l.awayTeam} ${l.awayScore}–${l.homeScore} ${l.homeTeam}`;
+  // A game rated before its final has no stored score yet: name the matchup only
+  const score = (l) => bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || `${l.awayTeam} ${l.awayScore}–${l.homeScore} ${l.homeTeam}`;
   const sorted = [...week].sort((a, b) => b.rating - a.rating);
   const best = sorted[0], worst = sorted.length > 1 ? sorted[sorted.length - 1] : null;
   const avg = week.reduce((s, l) => s + l.rating, 0) / week.length;

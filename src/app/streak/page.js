@@ -399,7 +399,7 @@ export default function StreakPage() {
                 </Link>
                 {/* Pick / selected button */}
                 <button onClick={() => pickProp(prop)} disabled={isSaving}
-                  className={`w-full mt-3 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center gap-1.5 ${selected ? "bg-orange-600 text-white" : "bg-zinc-950 text-zinc-300 border border-zinc-700 hover:border-orange-600"}`}>
+                  className={`w-full mt-3 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center gap-1.5 ${selected ? "bg-orange-700 text-white" : "bg-zinc-950 text-zinc-300 border border-zinc-700 hover:border-orange-600"}`}>
                   {selected && !isSaving && <Icon name="check" className="w-3.5 h-3.5" strokeWidth={3} />}
                   {isSaving ? "Saving…" : selected ? "Your pick today — tap to keep" : "Make this my pick"}
                 </button>

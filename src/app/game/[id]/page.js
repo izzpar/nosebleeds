@@ -1,10 +1,11 @@
 "use client";
-import { useState, useEffect, useEffectEvent, useRef, use } from "react";
+import { useState, useEffect, useEffectEvent, useRef, useTransition, use } from "react";
 import { nflSlot, nflWeekLabel } from "@/lib/nfl";
-import { savePendingRating, readPendingRating, clearPendingRating, draftFromThisTab } from "@/lib/pendingRating";
+import { savePendingRating, readPendingRating, clearPendingRating, draftFromThisTab, PENDING_KEY } from "@/lib/pendingRating";
 import { gameDay } from "@/lib/gameDay";
-import { onColor, readable } from "@/lib/colors";
+import { avgColor, onColor, readable } from "@/lib/colors";
 import Link from "next/link";
+import { refreshShowcase } from "@/components/CommunityShowcase";
 import HighlightsCard from "@/components/HighlightsCard";
 import PlayerGrades from "@/components/PlayerGrades";
 import PlayByPlay from "@/components/PlayByPlay";
@@ -468,6 +469,11 @@ async function fetchGameForSport(id, sport) {
       date: c.date, venue: d.gameInfo?.venue?.fullName || "",
       venueCity: d.gameInfo?.venue?.address?.city || "",
       venueState: d.gameInfo?.venue?.address?.state || "",
+      // Played away from the home team's stadium (London, Munich, a one-off park).
+      // ESPN's summary does not say today whether the venue has a roof (only its
+      // scoreboard feed does), so venueIndoor is read in case it ever does.
+      neutralSite: c.neutralSite === true,
+      venueIndoor: d.gameInfo?.venue?.indoor === true,
       attendance: d.gameInfo?.attendance,
       week: sport === "nfl" ? nflSlot(d.header?.season?.type, d.header?.week || 0) : (d.header?.week || 0), season: d.header?.season?.year || new Date().getFullYear(),
       net: c.broadcasts?.[0]?.names?.[0] || "",
@@ -695,6 +701,17 @@ function draftHasFields(draft) {
   return !!draft && !!draft.fields && typeof draft.fields === "object" && !Array.isArray(draft.fields);
 }
 
+// What the rating sheet starts from, apart from the overall rating (7). A draft
+// goes on top of these, never on top of whatever the page last held.
+const BLANK_SHEET = { refR: 5, entR: 7, mvp: "", letdown: "", watchHow: "", worthIt: "", review: "" };
+
+// How long a failure message stays on screen before it clears by itself
+const FAIL_MS = 6000;
+// Tells a failure message from the others (it is shown in red). Every failure
+// line on this page starts "Couldn't", or is the blocked-storage line ("...so we
+// can't hold your rating..."): keep this in step with their wording.
+const FAILED = /Couldn't|can't/;
+
 // Drafts this tab has already handed to a game page, keyed "<game id>:<saved at>".
 // Kept outside React so re-renders, double-run effects and remounts can't apply
 // the same draft twice.
@@ -830,7 +847,9 @@ export default function GamePage({ params }) {
   const [mvpSearch, setMvpSearch] = useState("");
   const [pickTeam, setPickTeam] = useState({ mvp: "all", letdown: "all" }); // player picker team tab
   const [reveal, setReveal] = useState(null); // after saving: { mine, crowd, n } — you vs. everyone else
-  const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch (e) {} };
+  // No buzz before the first tap on the page (a waiting rating saved on arrival):
+  // the browser blocks it and logs an error, which try/catch does not stop.
+  const buzz = (ms) => { try { if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return; navigator.vibrate?.(ms); } catch (e) {} };
   const [letdownSearch, setLetdownSearch] = useState("");
   const [watchHow, setWatchHow] = useState("");
   const [worthIt, setWorthIt] = useState("");
@@ -848,6 +867,8 @@ export default function GamePage({ params }) {
   const [ratingReload, setRatingReload] = useState(0);
   // Signed out: the sheet starts from a waiting draft the first time it opens, not on every reopen
   const guestDraftLoaded = useRef(false);
+  // True while the sign-up page is on its way (the sheet's "Sign up to save")
+  const [leaving, startLeaving] = useTransition();
   const [fav, setFav] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [userMoods, setUserMoods] = useState([]);
@@ -880,8 +901,21 @@ export default function GamePage({ params }) {
   const [boxTab, setBoxTab] = useState("team"); // team | passing | rushing | receiving | defensive
   const [weather, setWeather] = useState(null); // { temp, wind, code, label, emoji, indoor, source }
 
-  // Saving feedback
+  // Saving feedback: the one toast at the bottom of the page
   const [saveStatus, setSaveStatus] = useState("");
+  // A result clears by itself: a success quickly, a failure once there has been
+  // time to read it (longer for a long line). "Saving..." stays until its result
+  // replaces it. Each new message cancels the timer of the one before, so a
+  // message is never wiped early by an older one's timer.
+  useEffect(() => {
+    if (!saveStatus || saveStatus.includes("Saving")) return;
+    const ms = !FAILED.test(saveStatus) ? 1200 : saveStatus.length > 70 ? FAIL_MS + 4000 : FAIL_MS;
+    const t = setTimeout(() => setSaveStatus(""), ms);
+    return () => clearTimeout(t);
+  }, [saveStatus]);
+  // The rating sheet's last Save did not go through. closeSheet reads this and
+  // not the toast, so the toast can time out while the sheet is still open.
+  const sheetSaveFailed = useRef(false);
   const [comments, setComments] = useState([]);
   const [newComment, setNewComment] = useState("");
   const [commentLoading, setCommentLoading] = useState(false);
@@ -891,6 +925,40 @@ export default function GamePage({ params }) {
   const [commentRep, setCommentRep] = useState({}); // user_id -> rep tier (for comment flair)
   const [commentSort, setCommentSort] = useState("top"); // 'top' (most reactions) | 'new'
   const [reviewsOnly, setReviewsOnly] = useState(false); // show only rating-tagged review comments
+
+  // Put a set of sheet values into state. Fields that are missing are left as they are.
+  const loadSheetValues = (v) => {
+    if (v.rating != null) setRating(v.rating);
+    if (v.refR != null) setRefR(v.refR);
+    if (v.entR != null) setEntR(v.entR);
+    if (v.mvp != null) setMvp(v.mvp);
+    if (v.letdown != null) setLetdown(v.letdown);
+    if (v.watchHow != null) setWatchHow(v.watchHow);
+    if (v.worthIt != null) setWorthIt(v.worthIt);
+    if (v.review != null) setReview(v.review);
+  };
+
+  // While the sheet is offering a waiting draft, another tab can save that
+  // draft (the same game open twice) or drop it. This sheet would then go on
+  // saying "Save to keep it, or close to drop it" about a rating that is already
+  // settled. So when the draft leaves storage, close the sheet the way
+  // closeSheet does and look their rating up again.
+  const draftSettledElsewhere = useEffectEvent(() => {
+    if (sheetBackup) loadSheetValues(sheetBackup);
+    setSheetBackup(null);
+    setDraftOffered(false);
+    sheetSaveFailed.current = false;
+    setShowWiz(false);
+    setStep(0);
+    setRatingReload((n) => n + 1);
+  });
+  useEffect(() => {
+    if (!draftOffered) return;
+    // The browser sends this to the other tabs only, never to the one that made the change
+    const onStorage = (e) => { if (e.key === PENDING_KEY && e.newValue === null) draftSettledElsewhere(); };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [draftOffered]);
 
   // Load game
   // "<id>:<sport>" of the game already held. When only the URL's sport was
@@ -1073,7 +1141,13 @@ export default function GamePage({ params }) {
     if (!game || game.sport !== sport) return; // wait until the sport is settled
     if (sport !== "nfl" && sport !== "mlb") { setWeather(null); return; }
     const homeAbbr = game.home?.abbr;
-    const coords = (sport === "mlb" && MLB_PARKS[homeAbbr]) || STADIUM_COORDS[homeAbbr];
+    // A neutral-site game is not at the home team's stadium, so the tables say
+    // nothing about it (the Lions "at home" in Munich are not in their dome).
+    // We have no coordinates for that venue: show no weather, or the indoor card
+    // when ESPN marks the venue itself as indoor.
+    const coords = game.neutralSite
+      ? (game.venueIndoor ? { indoor: true } : null)
+      : (sport === "mlb" && MLB_PARKS[homeAbbr]) || STADIUM_COORDS[homeAbbr];
     if (!coords) { setWeather(null); return; }
     // Indoor stadium: skip API
     if (coords.indoor) {
@@ -1223,6 +1297,8 @@ export default function GamePage({ params }) {
     const content = (contentOverride !== null ? contentOverride : newComment).trim();
     if (!content || commentSubmitting) return;
     setCommentSubmitting(true);
+    // A failure still showing from the last try must not sit beside this one's result
+    setSaveStatus((s) => (FAILED.test(s) ? "" : s));
     try {
       const res = await sbFetch(`comments`, {
         method: "POST",
@@ -1246,11 +1322,13 @@ export default function GamePage({ params }) {
           setNewComment("");
         }
       } else {
-        const t = await res.text();
-        setSaveStatus(`Comment failed: ${t.substring(0, 60)}`);
+        // The database's reply is for the console, never for the screen
+        console.error("Comment:", res.status, (await res.text()).substring(0, 200));
+        setSaveStatus("Couldn't post your comment. Try again.");
       }
     } catch (e) {
-      setSaveStatus(`Comment error: ${e.message}`);
+      console.error("Comment:", e);
+      setSaveStatus("Couldn't post your comment. Try again.");
     }
     setCommentSubmitting(false);
   };
@@ -1318,7 +1396,8 @@ export default function GamePage({ params }) {
   const filteredRatings = filterByFandom(allCommunityRatings);
   const filteredCount = filteredRatings.length;
   const filteredAvg = filteredCount > 0 ? (filteredRatings.reduce((s, r) => s + parseFloat(r.rating), 0) / filteredCount).toFixed(1) : null;
-  const communityBg = filteredAvg != null ? rc(parseFloat(filteredAvg)) : null; // the community badge's color
+  // The community badge's color: the scale for an average, the same one the game cards use
+  const communityBg = filteredAvg != null ? avgColor(parseFloat(filteredAvg)) : null;
   // Distribution of 1-10 buckets (rounded)
   const ratingDist = Array(10).fill(0).map((_, i) => filteredRatings.filter(r => Math.round(parseFloat(r.rating)) === i + 1).length);
   // Comment count by fandom
@@ -1343,8 +1422,9 @@ export default function GamePage({ params }) {
   const shareUrl = typeof window !== "undefined" ? `${window.location.origin}/game/${id}${sport === "nfl" ? "" : `?sport=${sport}`}` : "";
   const shareText = `I rated ${a.abbr} ${a.score} - ${h.abbr} ${h.score} ${logged ? `a ${rating}/10` : ""} on The Nosebleeds 🩸`;
 
-  // A save that failed: "Error: ..." from the database, or one of the plain lines below
-  const saveFailed = /Error|Couldn't|can't/.test(saveStatus);
+  // The toast is reporting a failure (one of the plain lines below). Only for how
+  // the toast looks: the sheet's own "did the save fail" is sheetSaveFailed.
+  const saveFailed = FAILED.test(saveStatus);
 
   // ===== ACTIONS =====
   const requireAuth = () => {
@@ -1357,12 +1437,23 @@ export default function GamePage({ params }) {
   // time anything on this page can call it. Returns true once it is stored.
   const upsertRating = async (updates, successLabel = "Saved ✓") => {
     if (!requireAuth()) return false;
+    // Also takes down a failure still showing from the save before this one
     setSaveStatus("Saving...");
+    // What every failed save says. The database's own reply goes to the console only.
+    const fail = (...detail) => {
+      console.error("Save rating:", ...detail);
+      setSaveStatus("Couldn't save. Check your connection and try again.");
+      return false;
+    };
+    // Only a final score is stored. One written before or during the game would
+    // stay on the row as if it were the result ("0 to 0", "3 to 3" in overtime),
+    // and other screens print it. A row made earlier gets its score when it is
+    // next saved after the final, or from the server's hourly job.
     const base = {
       game_id: id, user_id: user.id,
       sport,
       away_team: a.abbr, home_team: h.abbr,
-      away_score: a.score, home_score: h.score,
+      away_score: g.isFinal ? a.score : null, home_score: g.isFinal ? h.score : null,
       season: g.season, week: g.week,
       game_date: gameDay(g.date),
       ...updates,
@@ -1371,48 +1462,36 @@ export default function GamePage({ params }) {
       // Check if rating exists
       const existRes = await sbFetch(`ratings?game_id=eq.${id}&user_id=eq.${user.id}&select=id,sport`);
       // A failed lookup is not "no row yet": inserting now could add a second row
-      if (!existRes.ok) {
-        setSaveStatus("Couldn't save. Check your connection and try again.");
-        return false;
-      }
+      if (!existRes.ok) return fail("lookup", existRes.status);
       const existing = await sbJson(existRes);
       if (existing && existing.length > 0) {
-        // Once the game has started, bring the row's score up to date: a row made
-        // before kickoff (hype, rooting, pin) would otherwise keep 0 to 0.
+        // Once the game is final, bring the row's score up to date: a row made
+        // before then (hype, rooting, pin, a rating during the game) has none.
+        // Until the final the score columns are left as they are.
         // A row saved before the sport fix can be filed under the wrong sport
         // (non-NFL games opened without ?sport= were stored as NFL): correct it here.
         const patch = {
           ...updates,
-          ...(g.isPre ? {} : { away_score: a.score, home_score: h.score }),
+          ...(g.isFinal ? { away_score: a.score, home_score: h.score } : {}),
           ...(existing[0].sport === sport ? {} : { sport }),
         };
         const updRes = await sbFetch(`ratings?id=eq.${existing[0].id}`, {
           method: "PATCH",
           body: JSON.stringify(patch),
         });
-        if (!updRes.ok) {
-          const errText = await updRes.text();
-          setSaveStatus(`Error: ${errText.substring(0, 80)}`);
-          return false;
-        }
+        if (!updRes.ok) return fail("update", updRes.status, (await updRes.text()).substring(0, 200));
       } else {
         const insRes = await sbFetch(`ratings`, {
           method: "POST",
           headers: { "Prefer": "return=representation" },
           body: JSON.stringify(base),
         });
-        if (!insRes.ok) {
-          const errText = await insRes.text();
-          setSaveStatus(`Error: ${errText.substring(0, 80)}`);
-          return false;
-        }
+        if (!insRes.ok) return fail("insert", insRes.status, (await insRes.text()).substring(0, 200));
       }
       setSaveStatus(successLabel);
-      setTimeout(() => setSaveStatus(""), 1200);
       return true;
     } catch (e) {
-      setSaveStatus(`Error: ${e.message}`);
-      return false;
+      return fail(e);
     }
   };
 
@@ -1430,8 +1509,10 @@ export default function GamePage({ params }) {
     await upsertRating({ rooting_for: next || null }, next ? "Rooting locked in 🙌" : "Cleared");
   };
 
-  const toggleFav = async () => { const next = !fav; setFav(next); await upsertRating({ favorited: next }, next ? "Favorited" : "Unfavorited"); };
-  const togglePin = async () => { const next = !pinned; setPinned(next); await upsertRating({ pinned: next }, next ? "Pinned" : "Unpinned"); };
+  // Fave and Pin flip at once and are put back if the save did not go through,
+  // so the button never shows a state the server does not have
+  const toggleFav = async () => { const next = !fav; setFav(next); if (!(await upsertRating({ favorited: next }, next ? "Favorited" : "Unfavorited"))) setFav(!next); };
+  const togglePin = async () => { const next = !pinned; setPinned(next); if (!(await upsertRating({ pinned: next }, next ? "Pinned" : "Unpinned"))) setPinned(!next); };
   const toggleMood = async (m) => {
     const next = userMoods.includes(m) ? userMoods.filter(x => x !== m) : [...userMoods, m];
     setUserMoods(next);
@@ -1458,6 +1539,8 @@ export default function GamePage({ params }) {
     if (!requireAuth()) return;
     const name = newListInline.trim();
     if (!name) return;
+    // A failure still showing from the last try must not sit beside this one's result
+    setSaveStatus((s) => (FAILED.test(s) ? "" : s));
     try {
       const res = await sbFetch(`lists`, {
         method: "POST",
@@ -1465,8 +1548,8 @@ export default function GamePage({ params }) {
         body: JSON.stringify({ user_id: user.id, name, icon: "📋" }),
       });
       if (!res.ok) {
-        const t = await res.text();
-        setSaveStatus(`List error: ${t.substring(0, 80)}`);
+        console.error("Create list:", res.status, (await res.text()).substring(0, 200));
+        setSaveStatus("Couldn't update your lists. Try again.");
         return;
       }
       const created = await sbJson(res);
@@ -1474,7 +1557,10 @@ export default function GamePage({ params }) {
       setLists([...lists, list]);
       setSelectedLists([...selectedLists, list.id]);
       setNewListInline("");
-    } catch (e) { setSaveStatus(`List error: ${e.message}`); }
+    } catch (e) {
+      console.error("Create list:", e);
+      setSaveStatus("Couldn't update your lists. Try again.");
+    }
   };
 
   // Auto-post (or update) the user's review into the discussion as a comment
@@ -1507,27 +1593,29 @@ export default function GamePage({ params }) {
     } catch (e) { /* column not present yet — review still saved on the rating */ }
   };
 
-  // Put a set of sheet values into state. Fields that are missing are left as they are.
-  const loadSheetValues = (v) => {
-    if (v.rating != null) setRating(v.rating);
-    if (v.refR != null) setRefR(v.refR);
-    if (v.entR != null) setEntR(v.entR);
-    if (v.mvp != null) setMvp(v.mvp);
-    if (v.letdown != null) setLetdown(v.letdown);
-    if (v.watchHow != null) setWatchHow(v.watchHow);
-    if (v.worthIt != null) setWorthIt(v.worthIt);
-    if (v.review != null) setReview(v.review);
-  };
-
   const openRatingSheet = () => {
     if (!logged && !guestDraftLoaded.current) {
       // Not rated yet, with a rating for this game already waiting (picked on a
       // game card, or here before backing out of sign-up; or signed in, where it
-      // could not be saved on arrival): start from it. Once only, so reopening
-      // the sheet keeps whatever they changed since.
-      guestDraftLoaded.current = true;
+      // could not be saved on arrival): start from it.
       const waiting = readPendingRating();
-      if (waiting && String(waiting.gameId) === String(id)) loadSheetValues(draftSheetValues(waiting, sport));
+      const v = waiting && String(waiting.gameId) === String(id) ? draftSheetValues(waiting, sport) : null;
+      if (v && user && v.rating != null && !draftFromThisTab(waiting)) {
+        // Signed in, and this tab did not write the draft: it may be someone
+        // else's on a shared device, and the hand-over on arrival did not get to
+        // offer it (or it was left unanswered). Offer it the way
+        // applyPendingRating does, so the note shows, none of it is kept unless
+        // they press Save, and closing drops it. Not marked as loaded: a draft
+        // kept after a failed save is offered again the next time.
+        loadSheetValues({ ...BLANK_SHEET, ...v });
+        setSheetBackup({ rating: 7, ...BLANK_SHEET });
+        setDraftOffered(true);
+        setStep(0);
+      } else {
+        // Once only, so reopening the sheet keeps whatever they changed since
+        guestDraftLoaded.current = true;
+        if (v) loadSheetValues(v);
+      }
     }
     setShowWiz(true);
   };
@@ -1539,10 +1627,12 @@ export default function GamePage({ params }) {
       // keep it, and it is offered again next time. If it is already gone,
       // another tab saved it: load that rating.
       const waiting = readPendingRating();
-      if (waiting && String(waiting.gameId) === String(id)) { if (!saveFailed) clearPendingRating(); }
+      if (waiting && String(waiting.gameId) === String(id)) { if (!sheetSaveFailed.current) clearPendingRating(); }
       else setRatingReload((n) => n + 1);
       setDraftOffered(false);
     }
+    // A failed save counts for the showing of the sheet it happened in, not the next
+    sheetSaveFailed.current = false;
     // Dismissed a guest draft shown over a rating they already had (or over an
     // empty sheet): show what was there before
     if (sheetBackup) { loadSheetValues(sheetBackup); setSheetBackup(null); }
@@ -1561,6 +1651,9 @@ export default function GamePage({ params }) {
     if (!requireAuth()) return false;
     const v = { rating, refR, entR, mvp, letdown, watchHow, worthIt, review, ...(override || {}) };
     setSaveStatus("Saving...");
+    // A new try: whether it fails is not known yet (closeSheet reads this)
+    sheetSaveFailed.current = false;
+    let stored = false;
     try {
       // Save rating
       const saved = await upsertRating(ratingOnly ? { rating: v.rating } : {
@@ -1571,7 +1664,11 @@ export default function GamePage({ params }) {
         ...(Array.isArray(v.moods) ? { moods: v.moods } : {}),
       });
       // Not stored: the error is on screen, so leave the sheet and its values as they are
-      if (!saved) return false;
+      if (!saved) { sheetSaveFailed.current = true; return false; }
+      stored = true;
+      // The home page's community sidebar should show this rating or review the
+      // next time it is on screen, not up to five minutes later
+      refreshShowcase();
       // A rating for this game picked while signed out is now saved for real
       const waiting = readPendingRating();
       if (waiting && String(waiting.gameId) === String(id)) clearPendingRating();
@@ -1593,7 +1690,8 @@ export default function GamePage({ params }) {
             body: JSON.stringify({
               list_id: listId, user_id: user.id, game_id: id,
               away_team: a.abbr, home_team: h.abbr,
-              away_score: a.score, home_score: h.score,
+              // Same rule as the rating row: no score until it is the final one
+              away_score: g.isFinal ? a.score : null, home_score: g.isFinal ? h.score : null,
               week: g.week, season: g.season,
             }),
           });
@@ -1631,7 +1729,10 @@ export default function GamePage({ params }) {
       } catch (e) {}
       return true;
     } catch (e) {
-      setSaveStatus(`Error: ${e.message}`);
+      console.error("Save rating:", e);
+      // Once the rating itself is stored, what is left to fail is the lists step
+      if (!stored) sheetSaveFailed.current = true;
+      setSaveStatus(stored ? "Couldn't update your lists. Try again." : "Couldn't save. Check your connection and try again.");
       return false;
     }
   };
@@ -1657,7 +1758,8 @@ export default function GamePage({ params }) {
       setSaveStatus("This browser is blocking storage for this site, so we can't hold your rating while you sign up.");
       return;
     }
-    router.push("/login?mode=signup");
+    // In a transition, so the button can say the page is on its way and refuse a second tap
+    startLeaving(() => router.push("/login?mode=signup"));
   };
 
   // A rating picked before signing in (in this sheet or on a game card), handed
@@ -1683,8 +1785,7 @@ export default function GamePage({ params }) {
     // The draft goes on top of the sheet's starting values, not whatever this
     // page last held: after a sign-out in another tab that could be a different
     // account's MVP or review. submitLog clears the draft once the rating is stored.
-    const blank = { refR: 5, entR: 7, mvp: "", letdown: "", watchHow: "", worthIt: "", review: "" };
-    const fresh = { ...blank, ...v };
+    const fresh = { ...BLANK_SHEET, ...v };
     loadSheetValues(fresh);
     if (!draftFromThisTab(draft)) {
       // Not picked in this tab just now: it may be from an earlier visit, or from
@@ -1692,13 +1793,17 @@ export default function GamePage({ params }) {
       // with it so the signed-in person presses Save, or closes it to drop it.
       // The draft stays stored meanwhile, so the tab that did write it (the same
       // game open twice) can still save it; submitLog clears it once saved.
-      setSheetBackup({ rating: 7, ...blank });
+      // (openRatingSheet offers one the same way when this hand-over could not.)
+      setSheetBackup({ rating: 7, ...BLANK_SHEET });
       setDraftOffered(true);
       setStep(0);
       setShowWiz(true);
       return;
     }
     if (v.moods) setUserMoods(v.moods);
+    // The draft is in the sheet from here on. If the save below fails and they
+    // edit, close and reopen, openRatingSheet must not load it over their edits.
+    guestDraftLoaded.current = true;
     // A draft without `fields` is a game card's quick-rate: they chose the overall
     // rating and nothing else, so store only that, the same columns a signed-in
     // card quick-rate writes. Saved as a full sheet it would record the sheet's
@@ -2110,7 +2215,7 @@ export default function GamePage({ params }) {
             {weather && (
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
                 <h3 className="font-bold text-white text-base mb-0.5">
-                  {weather.indoor ? "🏟️ Conditions" : g.isPre ? "🌤️ Weather Forecast" : "🌤️ Conditions at Kickoff"}
+                  {weather.indoor ? "🏟️ Conditions" : g.isPre ? "🌤️ Weather Forecast" : sport === "mlb" ? "🌤️ Conditions at First Pitch" : "🌤️ Conditions at Kickoff"}
                 </h3>
                 {(g.venue || g.venueCity) && (
                   <div className="text-[11px] text-zinc-400 mb-3">
@@ -2687,16 +2792,16 @@ export default function GamePage({ params }) {
           </div>
         )}
 
-        {/* Save status indicator */}
-        {saveStatus && (
-          <>
-            <style>{`
-              @keyframes nbToastIn {
-                0% { opacity: 0; transform: translateY(16px) scale(0.92); }
-                100% { opacity: 1; transform: translateY(0) scale(1); }
-              }
-            `}</style>
-            <div className="fixed bottom-24 left-0 right-0 z-[150] px-4 flex justify-center pointer-events-none">
+        {/* Save status indicator. The outer box is always in the page: a screen
+            reader only announces text that appears inside a box it already knows. */}
+        <style>{`
+          @keyframes nbToastIn {
+            0% { opacity: 0; transform: translateY(16px) scale(0.92); }
+            100% { opacity: 1; transform: translateY(0) scale(1); }
+          }
+        `}</style>
+        <div role="status" aria-live="polite" className="fixed bottom-24 left-0 right-0 z-[150] px-4 flex justify-center pointer-events-none">
+          {saveStatus && (
               <div
                 className={`px-5 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 backdrop-blur-md shadow-xl ${
                   saveStatus.startsWith("Saved")
@@ -2717,9 +2822,8 @@ export default function GamePage({ params }) {
                 )}
                 <span>{saveStatus.replace(" ✓", "").replace("...", "…")}</span>
               </div>
-            </div>
-          </>
-        )}
+          )}
+        </div>
       </div>
 
       {/* ===== RATING MODAL ===== */}
@@ -2855,7 +2959,7 @@ export default function GamePage({ params }) {
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                         placeholder="Search players…"
-                        className="w-full px-3 py-2 mb-2 rounded-lg bg-zinc-900 border border-zinc-800 text-white text-xs outline-none focus:border-zinc-600 placeholder:text-zinc-500"
+                        className="w-full px-3 py-2 mb-2 rounded-lg bg-zinc-900 border border-zinc-800 text-white text-xs outline-none focus:border-zinc-600 placeholder:text-zinc-400"
                       />
                       {/* Team tabs — jump straight to either side */}
                       {!q && (
@@ -2986,7 +3090,7 @@ export default function GamePage({ params }) {
                 {step < 3 && <button onClick={() => setStep(step + 1)} className="px-6 py-2.5 rounded-xl bg-red-600 text-white font-bold text-sm">Next →</button>}
                 {step === 3 && (user
                   ? <button onClick={() => submitLog()} className="px-6 py-2.5 rounded-xl bg-green-700 text-white font-bold text-sm">{logged ? "Update ✓" : "Log Game ✓"}</button>
-                  : <button onClick={saveAsGuest} className="px-6 py-2.5 rounded-xl bg-green-700 text-white font-bold text-sm">Sign up to save →</button>)}
+                  : <button onClick={saveAsGuest} disabled={leaving} aria-busy={leaving} className="px-6 py-2.5 rounded-xl bg-green-700 text-white font-bold text-sm disabled:opacity-60">{leaving ? "One moment…" : "Sign up to save →"}</button>)}
               </div>
             </div>
           </div>
@@ -3026,7 +3130,7 @@ export default function GamePage({ params }) {
             <button
               onClick={saveHype}
               disabled={savingHype}
-              className="w-full py-3 rounded-xl bg-orange-700 text-white font-bold text-sm hover:bg-orange-600 disabled:opacity-50 transition-colors"
+              className="w-full py-3 rounded-xl bg-orange-700 text-white font-bold text-sm hover:bg-orange-800 disabled:opacity-50 transition-colors"
             >
               {savingHype ? "Saving…" : hype > 0 ? "Update Hype" : "Lock in Hype 🔥"}
             </button>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
 import { onColor, readable, rankColor } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
 
 // A rating row that says which game it is for. Rows with no team names cannot
 // be shown as a game, so they are left out of every list and count.
@@ -478,7 +479,7 @@ export default function DailyRecap({ sport, date }) {
                     <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
                       <span className="text-lg font-extrabold w-6 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                       <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
+                        <div className="text-sm font-bold text-white">{bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
                         <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{g.commentCount > 0 && ` · ${g.commentCount} ${g.commentCount === 1 ? "comment" : "comments"}`}</div>
                       </div>
                       <AvgBadge avg={g.avg} />
@@ -559,7 +560,7 @@ export default function DailyRecap({ sport, date }) {
                   <Link key={g.game_id} href={gh(g.game_id)} className="block">
                     <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
                       <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
+                        <div className="text-sm font-bold text-white">{bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
                         <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}</div>
                       </div>
                       <AvgBadge avg={g.avg} />
@@ -648,7 +649,7 @@ export default function DailyRecap({ sport, date }) {
                 <Link key={g.game_id} href={gh(g.game_id)} onClick={() => setBarDrilldown(null)} className="block">
                   <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                     <div className="flex-1">
-                      <div className="text-sm font-bold text-white">{g.away_team} {g.away_score}—{g.home_team} {g.home_score}</div>
+                      <div className="text-sm font-bold text-white">{bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score) || <>{g.away_team} {g.away_score}—{g.home_team} {g.home_score}</>}</div>
                       <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{g.commentCount > 0 && ` · ${g.commentCount} comments`}</div>
                     </div>
                     <AvgBadge avg={g.avg} />

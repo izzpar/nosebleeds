@@ -240,10 +240,13 @@ function build(rawRatings, rawProfiles) {
 
 /* ---------- loading: one copy of the data, shared by every copy on the page ---------- */
 
-// Both sit just under a multiple of the one-minute re-check below, so the
-// check that falls on the minute is not skipped by a few milliseconds.
+// Sized around the one-minute re-check below. FRESH_MS sits just under five
+// minutes, so the check that falls on the minute is not skipped by a few
+// milliseconds. RETRY_MS must stay under one minute minus GIVE_UP_MS: a load
+// that hangs is given up on 15 seconds in, which leaves 45 seconds until the
+// next check, and that check has to be allowed to try again.
 const FRESH_MS = 5 * 60000 - 10000; // a complete load is reused for about 5 minutes
-const RETRY_MS = 50000;             // a failed or partial load is tried again after about a minute
+const RETRY_MS = 40000;             // a failed or partial load is tried again at the first one-minute check after this wait
 const GIVE_UP_MS = 15000;           // a load with no answer by then counts as failed
 
 let cache = null;      // { strip, sidebar, partial } once loaded (both lists may be empty)
@@ -349,9 +352,11 @@ const FOCUS = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-vis
 
 // A rating on its own color. The number is near-black on the light yellows and
 // greens and white on the deep ends of the scale. `average`: the value is a
-// game's average, which has its own coarser scale across the app.
+// game's average, which has its own coarser scale across the app. An average
+// is colored by the number as printed (one decimal), so an 8.96 shown as
+// "9.0" gets the color of 9.0, the same as on the game's card.
 function RatingSquare({ value, label, className, average = false }) {
-  const bg = average ? avgColor(value) : rc(value);
+  const bg = average ? avgColor(Number(value.toFixed(1))) : rc(value);
   return (
     <span className={`shrink-0 flex items-center justify-center font-extrabold tabular-nums ${className}`} style={{ backgroundColor: bg, color: onColor(bg) }}>
       {label}
@@ -368,16 +373,19 @@ function SplitChips({ chips, wrap = false }) {
   return (
     <div className={`flex gap-1.5 ${wrap ? "flex-wrap" : "overflow-hidden"}`}>
       {chips.map((c) => {
-        // The chip is tinted with its rating color, lightened where the scale is
-        // too dark to show on a card (1, 2 and 10). The number sits on that
-        // tint, so it is checked against the tint, not the bare card.
-        const color = readable(rc(c.avg));
+        // A chip shows a group's average, so it takes the average scale, by the
+        // number as printed (like the squares). The tint is lightened where
+        // that scale is too dark to show on a card (the deep red under 2). The
+        // number sits on that tint, so it is checked against the tint, not the
+        // bare card.
+        const shown = c.avg.toFixed(1);
+        const color = readable(avgColor(Number(shown)));
         const number = readable(color, tintOnCard(color, 0.14));
         return (
           <span key={c.side} className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-md border text-[11px] leading-4 font-semibold text-zinc-200 whitespace-nowrap ${c.side === "neutral" ? "shrink-0" : "min-w-0"}`}
             style={{ backgroundColor: tint(color, 0.14), borderColor: tint(color, 0.45) }}>
             <span className="truncate">{short ? c.short : c.label}</span>
-            <span className="shrink-0 text-xs font-extrabold tabular-nums" style={{ color: number }}>{c.avg.toFixed(1)}</span>
+            <span className="shrink-0 text-xs font-extrabold tabular-nums" style={{ color: number }}>{shown}</span>
           </span>
         );
       })}

@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { onColor, rankColor } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
 
 function rc(r) {
   const n = Math.round(r);
@@ -117,7 +118,7 @@ export default function TrendingPage() {
             <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
               <span className="text-lg font-extrabold w-6 text-center shrink-0" style={{ color: rankColor(i) }}>{i + 1}</span>
               <div className="flex-1 min-w-0">
-                <div className="text-sm font-bold text-white truncate">{SPORT_EMOJI[g.sport] || ""} {g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
+                <div className="text-sm font-bold text-white truncate">{SPORT_EMOJI[g.sport] || ""} {bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score, g.sport) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
                 <div className="text-[10px] text-zinc-400">🔥 {g.count} {g.count === 1 ? "rating" : "ratings"} in this window</div>
               </div>
               <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg), color: onColor(rc(g.avg)) }}>{g.avg.toFixed(1)}</div>

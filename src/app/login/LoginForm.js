@@ -1,14 +1,21 @@
 "use client";
 import { supabase } from "@/lib/supabase";
-import { useLayoutEffect, useReducer, useState } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import Logo from "@/components/Logo";
-import { readPendingRating, clearPendingRating, pendingGameHref } from "@/lib/pendingRating";
+import { useAuth } from "@/components/AuthProvider";
+import { readPendingRating, clearPendingRating, pendingGameHref, releasePendingTab } from "@/lib/pendingRating";
 import { safeNextPath, keepLoginNext, dropLoginNext } from "@/lib/safeNext";
 
 const fmtRating = (r) => (Number.isInteger(r) ? String(r) : r.toFixed(1));
+
+// The release of this tab's claim on a guest rating, queued when the form
+// unmounts (see the effect in LoginForm). Kept out here so the next mount can
+// cancel it: in development React's Strict Mode mounts the form, unmounts it
+// and mounts it again straight away, and that is not someone leaving.
+let releaseTimer = null;
 
 // initialMode ("signup" | "signin" | null) and initialNext (string | null) are
 // ?mode= and ?next=, read on the server by page.js so the first HTML is already
@@ -21,9 +28,10 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
   const [password, setPassword] = useState("");
   const [msg, setMsg] = useState(null); // { type: 'error' | 'success', text }
 
-  // ?mode= can change while the form is open (the nav's Login tab, "Join
-  // free"). The form follows it only while nothing has been typed, so a URL
-  // change cannot flip the form under someone who is filling it in.
+  // ?mode= can change while the form is open (Back and Forward between two
+  // login addresses). The form follows it only while nothing has been typed, so
+  // a URL change cannot flip the form under someone who is filling it in. The
+  // nav's Login tab does not change the address: see onLoginTab below.
   const propMode = initialMode === "signup" || initialMode === "signin" ? initialMode : null;
   const [urlMode, setUrlMode] = useState(propMode);
   const [seenMode, setSeenMode] = useState(propMode);
@@ -51,7 +59,53 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
     if (typedPassword) setPassword(typedPassword);
     /* eslint-enable react-hooks/set-state-in-effect */
     gotDraft(readPendingRating());
+    // A way back kept for a Google sign-in is stale once this form shows again:
+    // they came Back without signing in. (A finished Google sign-in returns to
+    // the home page and never shows this form, so its way back is not touched.)
+    dropLoginNext();
   }, []);
+
+  // Leaving this page without signing in ends this tab's claim on a waiting
+  // guest rating (releasePendingTab): whoever signs in here later is shown the
+  // rating and presses Save themselves. Leaving is not walking away while
+  // someone is signed in (AuthProvider moves them on the moment the session
+  // appears) or while a sign-in from this form is under way.
+  const { user } = useAuth();
+  const hasSession = useRef(false);
+  const signInStarted = useRef(false); // an email sign-in is running or worked, or the tab is off to Google
+  const formShown = useRef(false);
+  useEffect(() => { hasSession.current = !!user; }, [user]);
+  useEffect(() => {
+    formShown.current = true;
+    clearTimeout(releaseTimer); // see releaseTimer above
+    releaseTimer = null;
+    const walkedAway = () => !hasSession.current && !signInStarted.current;
+    // Left by a full page load: a typed address, a reload, a closed tab.
+    const onPageHide = () => { if (walkedAway()) releasePendingTab(); };
+    // Back from Google with this page restored just as it was left: that
+    // sign-in is over, so its way back goes and the buttons work again.
+    const onPageShow = (e) => {
+      if (!e.persisted) return;
+      signInStarted.current = false;
+      dropLoginNext();
+      setLoading(false);
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      formShown.current = false;
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      // Left by a link or a nav tab.
+      if (walkedAway()) releaseTimer = setTimeout(releasePendingTab, 0);
+    };
+  }, []);
+  // A sign-in from this form did not happen after all. If they have left the
+  // page in the meantime, they left without one.
+  const signInOver = () => {
+    signInStarted.current = false;
+    if (!formShown.current && !hasSession.current) releasePendingTab();
+  };
 
   // 'signin' | 'signup'. Sign-in by default; ?mode=signup (the "Join free"
   // links) or a waiting guest rating opens on account creation.
@@ -78,6 +132,7 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
     // Google comes back to the home page, not to this form, so ?next= would be
     // lost. Keep it for this tab; AuthProvider finishes the trip.
     keepLoginNext(rawNext);
+    signInStarted.current = true; // the tab is about to leave for Google
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
@@ -85,6 +140,7 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
       },
     });
     if (error) {
+      signInOver();
       console.error("Login error:", error);
       setMsg({ type: "error", text: error.message });
       setLoading(false);
@@ -98,6 +154,7 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
     if (mode === "signup" && password.length < 6) { setMsg({ type: "error", text: "Password must be at least 6 characters." }); return; }
     setLoading(true);
     setMsg(null);
+    signInStarted.current = true; // cleared by signInOver() on every path that ends without a session
     dropLoginNext(); // a way back kept for an abandoned Google sign-in is stale now
     // Note what is waiting before signing in. The moment a session appears,
     // AuthProvider clears a pending group invite, and the game page can save a
@@ -117,22 +174,24 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
           password,
           options: { emailRedirectTo: typeof window !== "undefined" ? window.location.origin + "/auth/callback" : undefined },
         });
-        if (error) { setMsg({ type: "error", text: error.message }); setLoading(false); return; }
+        if (error) { signInOver(); setMsg({ type: "error", text: error.message }); setLoading(false); return; }
         if (data.session) {
           // Confirmation disabled: signed in immediately
           goAfterAuth(from, groupCode, pending);
           return;
         }
         // Confirmation required
+        signInOver();
         setMsg({ type: "success", text: "Check your email to confirm your account, then sign in." });
         setModeChoice("signin");
         setLoading(false);
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: mail, password });
-        if (error) { setMsg({ type: "error", text: error.message }); setLoading(false); return; }
+        if (error) { signInOver(); setMsg({ type: "error", text: error.message }); setLoading(false); return; }
         goAfterAuth(from, groupCode, pending);
       }
     } catch (err) {
+      signInOver();
       setMsg({ type: "error", text: err.message || "Something went wrong." });
       setLoading(false);
     }
@@ -141,10 +200,11 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#09090b] px-4 pt-8 pb-24">
       <div className="w-full max-w-sm text-center">
-        {/* Logo */}
-        <div className="flex justify-center mb-4"><Logo className="w-14 h-14" /></div>
+        {/* Logo. The header is tighter while a waiting rating is shown, so the
+            buttons below are not pushed further down a small screen. */}
+        <div className={`flex justify-center ${draft ? "mb-2" : "mb-4"}`}><Logo className={draft ? "w-12 h-12" : "w-14 h-14"} /></div>
         <h1 className="text-3xl font-extrabold text-white mb-2">The Nosebleeds</h1>
-        <p className="text-zinc-400 text-sm mb-8">Rate and review every game you watch</p>
+        <p className={`text-zinc-400 text-sm ${draft ? "mb-4" : "mb-6"}`}>Rate and review every game you watch</p>
 
         {/* A rating picked before signing in, waiting to be saved */}
         {draft && (
@@ -242,7 +302,9 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
           New here? See how it works
         </Link>
       </div>
-      <Nav />
+      {/* A tap on the nav's Login tab here means "sign in". Like a ?mode=
+          change, it is followed only while nothing has been typed. */}
+      <Nav onLoginTab={() => { if (!email && !password) { setModeChoice("signin"); setMsg(null); } }} />
     </div>
   );
 }

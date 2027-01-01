@@ -5,6 +5,7 @@
 // signed-in rating path, so it gets the same database rules as any rating.
 
 const KEY = "nb_pending_rating";
+export const PENDING_KEY = KEY; // for pages that watch this key change in another tab
 const TAB_KEY = "nb_pending_rating_tab"; // sessionStorage: the ts of the draft THIS tab wrote
 const MAX_AGE_MS = 24 * 60 * 60 * 1000; // a day-old draft is stale; drop it
 const CLOCK_SLACK_MS = 5 * 60 * 1000; // a draft dated further ahead than this is not one we wrote
@@ -55,11 +56,21 @@ export function clearPendingRating() {
 // (including the Google sign-in redirect). A draft left by an earlier visit,
 // another tab, or someone else on a shared device does NOT count: the game page
 // then shows it prefilled and lets the signed-in person press Save themselves,
-// instead of posting it under their name on its own.
+// instead of posting it under their name on its own. The claim also ends when
+// the visitor leaves the login page without signing in, or comes back from a
+// Google sign-in they gave up (releasePendingTab): whoever signs in later in
+// this tab may be someone else.
 export function draftFromThisTab(d) {
   try {
     return !!d && sessionStorage.getItem(TAB_KEY) === String(d.ts) && Date.now() - d.ts <= OWN_TAB_MS;
   } catch (e) { return false; }
+}
+
+// This tab gives up its claim on the draft (see draftFromThisTab). The draft
+// itself stays: the login page still shows it and the game page still offers
+// it in the rating sheet, but it is no longer saved without a press on Save.
+export function releasePendingTab() {
+  try { sessionStorage.removeItem(TAB_KEY); } catch (e) {}
 }
 
 // Where the draft gets saved: that game's page (which applies it once signed in).

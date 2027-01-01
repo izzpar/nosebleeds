@@ -9,6 +9,10 @@ const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒" };
 
 function fmtDate(iso) {
   if (!iso) return "";
+  // A bare day ("2027-01-04") is that calendar day. Read as a timestamp it is
+  // UTC midnight, which is the evening before in the US.
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (m) return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 

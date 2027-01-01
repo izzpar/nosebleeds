@@ -16,8 +16,10 @@ import RecapStories from "@/components/RecapStories";
 import GroupsPanel from "@/components/GroupsPanel";
 import CommunityShowcase, { refreshShowcase, useShowcaseEmpty } from "@/components/CommunityShowcase";
 import Logo from "@/components/Logo";
-import { savePendingRating, readPendingRating } from "@/lib/pendingRating";
+import { savePendingRating, readPendingRating, draftFromThisTab } from "@/lib/pendingRating";
 import { onColor, readable, avgColor, rankColor } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
+import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const SPORT_PATHS = {
@@ -40,6 +42,10 @@ const SPORTS = [
 ];
 const FAV_SPORTS = SPORTS.filter((s) => s.team); // sports that have favorite-team pickers
 const VALID_SPORTS = SPORTS.map((s) => s.id);
+// The tabs this page can show. Anything else in ?tab= (a mistyped or old link)
+// opens Games instead of a page with no tab at all.
+const HOME_TABS = ["games", "discover", "friends", "diary", "profile", "players"];
+const tabOf = (sp) => (HOME_TABS.includes(sp.get("tab")) ? sp.get("tab") : "games");
 // A real user id. Some old rating rows have none, and "null" must never reach an in.() filter.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // NFL is week/season based; everyone else is fetched by calendar date.
@@ -211,6 +217,16 @@ const subscribeDesktop = (onChange) => {
 };
 const useIsDesktop = () => useSyncExternalStore(subscribeDesktop, () => window.matchMedia(DESKTOP_QUERY).matches, () => false);
 
+// True when this browser holds no saved sign-in (the key sbFetch looks for).
+// Read straight from storage while rendering, so it is known on the very first
+// render in the browser. False on the server, while hydrating, and when storage
+// is blocked: then the page waits for the session check as before.
+const noSessionKey = () => {
+  try { return !Object.keys(localStorage).some((k) => k.includes("auth-token")); } catch (e) { return false; }
+};
+const subscribeNothing = () => () => {}; // nothing to listen for: the answer is only needed before sign-in state is known
+const useNoSavedSession = () => useSyncExternalStore(subscribeNothing, noSessionKey, () => false);
+
 function RBars({ dist, onBarClick }) {
   const mx = Math.max(...dist, 1);
   const total = dist.reduce((a, b) => a + b, 0);
@@ -264,10 +280,14 @@ function Bdg({ r, size = "md" }) {
 }
 
 
+// Both scoreboard loaders throw when the request fails (no answer, or an error
+// status), so the Games tab can say it could not load and offer a retry. An
+// empty list always means ESPN answered and there are no games.
 async function fetchNflWeek(year, week) {
   try {
     const get = async (query) => {
       const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard?${query}&dates=${year}`);
+      if (!r.ok) throw new Error(`scoreboard ${r.status}`);
       const d = await r.json();
       return d.events || [];
     };
@@ -302,7 +322,7 @@ async function fetchNflWeek(year, week) {
         total: (parseInt(ho.score) || 0) + (parseInt(aw.score) || 0),
       };
     }).filter(Boolean);
-  } catch (e) { console.error(e); return []; }
+  } catch (e) { console.error(e); throw e; }
 }
 
 // Period count that signals overtime/extras, per date-based sport
@@ -316,6 +336,7 @@ async function fetchSportDate(sport, dateStr) {
     // dateStr is YYYY-MM-DD; ESPN wants YYYYMMDD
     const dateParam = dateStr.replace(/-/g, "");
     const r = await fetch(`${ESPN_BASE}/${sportPath}/scoreboard?dates=${dateParam}`);
+    if (!r.ok) throw new Error(`scoreboard ${r.status}`);
     const d = await r.json();
     const otThreshold = DATE_SPORT_OT[sport] ?? 4;
     return (d.events || []).map((e) => {
@@ -353,16 +374,20 @@ async function fetchSportDate(sport, dateStr) {
         total: (parseInt(ho.score) || 0) + (parseInt(aw.score) || 0),
       };
     }).filter(Boolean);
-  } catch (e) { console.error(e); return []; }
+  } catch (e) { console.error(e); throw e; }
 }
 
 // Legacy alias - some old code may still call fetchWeek
 const fetchWeek = fetchNflWeek;
 
+// Names one week (NFL) or one day (every other sport) of the Games tab.
+const scopeKeyOf = (sport, year, week, date) => (sport === "nfl" ? `nfl ${year} ${week}` : `${sport} ${date}`);
+
 function HomeContent() {
   const { user, profile, signOut, refreshProfile, loading: authLoading } = useAuth();
   const [games, setGames] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [gamesFailedFor, setGamesFailedFor] = useState(null); // the week or day whose scoreboard request failed (a scopeKeyOf value)
   const [refreshKey, setRefreshKey] = useState(0); // bumped by pull-to-refresh to re-run the games load effect
   const [sport, setSportInternal] = useState("nfl"); // nfl | mlb | nba | nhl | tennis
   // NFL week/season — synced to ESPN's live scoreboard by the effect below.
@@ -449,7 +474,7 @@ function HomeContent() {
   const router = useRouter();
   const [joining, startJoin] = useTransition(); // true while the sign-up page is on its way
   const searchParams = useSearchParams();
-  const initialTab = searchParams.get("tab") || "games";
+  const initialTab = tabOf(searchParams);
   const [tab, setTabInternal] = useState(initialTab);
   // Follow the URL when it changes under us (Back, or a link to another tab).
   // No tab in the URL means Games, so Back to the bare "/" leaves Discover.
@@ -458,7 +483,7 @@ function HomeContent() {
   const [seenQuery, setSeenQuery] = useState(urlQuery);
   if (urlQuery !== seenQuery) {
     setSeenQuery(urlQuery);
-    const urlTab = searchParams.get("tab") || "games";
+    const urlTab = tabOf(searchParams);
     if (urlTab !== tab) setTabInternal(urlTab);
   }
   const setTab = (newTab) => {
@@ -504,6 +529,7 @@ function HomeContent() {
   const [discoverLoading, setDiscoverLoading] = useState(false);
   const [discoverError, setDiscoverError] = useState(false); // the last Discover load failed
   const [discoverRetry, setDiscoverRetry] = useState(0); // bumped by "Try again"
+  const discoverListsFor = useRef(null); // the sport the Discover lists on screen were loaded for
   const [playersList, setPlayersList] = useState([]);
   const [playersLoading, setPlayersLoading] = useState(false);
   const [playerSearch, setPlayerSearch] = useState("");
@@ -583,24 +609,37 @@ function HomeContent() {
   // Last season opens on its Super Bowl; the current season on the live week.
   const pickSeason = (y) => { setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
 
+  // A scoreboard load that failed is only reported while the week or day it
+  // was for is still the one on screen.
+  const gamesFailed = gamesFailedFor === scopeKeyOf(sport, year, week, selectedDate);
+
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
-      if (sport === "nfl") {
-        if (!nflSynced) return; // hold until the live-week sync answers (keeps the spinner up)
-        const data = await fetchNflWeek(year, week);
+      try {
+        if (sport === "nfl") {
+          if (!nflSynced) return; // hold until the live-week sync answers (keeps the spinner up)
+          const data = await fetchNflWeek(year, week);
+          if (cancelled) return;
+          setGames((prev) => [...prev.filter((g) => !(g.sport === "nfl" && g.week === week && g.season === year)), ...data]);
+        } else if (sport === "tennis") {
+          const data = await fetchTennisMatches(selectedDate);
+          if (cancelled) return;
+          setGames((prev) => [...prev.filter((g) => !(g.sport === "tennis" && g.gameDate === selectedDate)), ...data]);
+        } else {
+          // MLB / NBA / NHL — calendar-date based
+          const data = await fetchSportDate(sport, selectedDate);
+          if (cancelled) return;
+          setGames((prev) => [...prev.filter((g) => !(g.sport === sport && g.gameDate === selectedDate)), ...data]);
+        }
+        setGamesFailedFor(null);
+      } catch (e) {
+        // The loader has logged it. A failed request is not "no games": any
+        // games already loaded for this week or day stay on screen, and with
+        // none loaded the tab says it could not load.
         if (cancelled) return;
-        setGames((prev) => [...prev.filter((g) => !(g.sport === "nfl" && g.week === week && g.season === year)), ...data]);
-      } else if (sport === "tennis") {
-        const data = await fetchTennisMatches(selectedDate);
-        if (cancelled) return;
-        setGames((prev) => [...prev.filter((g) => !(g.sport === "tennis" && g.gameDate === selectedDate)), ...data]);
-      } else {
-        // MLB / NBA / NHL — calendar-date based
-        const data = await fetchSportDate(sport, selectedDate);
-        if (cancelled) return;
-        setGames((prev) => [...prev.filter((g) => !(g.sport === sport && g.gameDate === selectedDate)), ...data]);
+        setGamesFailedFor(scopeKeyOf(sport, year, week, selectedDate));
       }
       setLoading(false);
     }
@@ -809,12 +848,33 @@ function HomeContent() {
   useEffect(() => {
     if (tab !== "discover") return;
     let cancelled = false;
+    // Where a load that failed, or never answered, ends up: the message and "Try again".
+    const failed = () => {
+      setDiscoverError(true);
+      // Lists already on screen may stay under the message only when they are
+      // this sport's. Right after a sport switch they are the last sport's.
+      if (discoverListsFor.current !== sport) { setTopRaters([]); setHotGames([]); setTopRatedGames([]); setDivisiveGames([]); }
+    };
+    // A request that never answers would leave "Loading community..." up for
+    // good. After 15 seconds stop waiting, drop the request, and treat the load
+    // as failed. From then on this run counts as cancelled, so nothing it
+    // still has in flight can change the page.
+    const ctl = new AbortController();
+    const giveUp = setTimeout(() => {
+      if (cancelled) return;
+      cancelled = true;
+      ctl.abort();
+      console.error("Discover load: no answer after 15 seconds");
+      failed();
+      setDiscoverLoading(false);
+    }, 15000);
+    const opts = { signal: ctl.signal };
     async function loadDiscover() {
       setDiscoverLoading(true);
       setDiscoverError(false);
       try {
-        const arRes = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.${sport}&select=user_id,game_id,rating,review,away_team,home_team,away_score,home_score,week,season,game_date,created_at,sport&order=created_at.desc&limit=1500`);
-        // A failed request is not "nobody has rated": keep what is on screen and say so.
+        const arRes = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.${sport}&select=user_id,game_id,rating,review,away_team,home_team,away_score,home_score,week,season,game_date,created_at,sport&order=created_at.desc&limit=1500`, opts);
+        // A failed request is not "nobody has rated": say so instead (see `failed`).
         if (!arRes.ok) throw new Error(`ratings ${arRes.status}`);
         const allRatings = await sbJson(arRes);
         if (cancelled) return;
@@ -847,7 +907,7 @@ function HomeContent() {
             .sort((a, b) => byUser[b].count - byUser[a].count).slice(0, 10);
           let profiles = [];
           if (raterIds.length > 0) {
-            const pRes = await sbFetch(`profiles?user_id=in.(${raterIds.join(",")})&select=user_id,handle,display_name,avatar_url`);
+            const pRes = await sbFetch(`profiles?user_id=in.(${raterIds.join(",")})&select=user_id,handle,display_name,avatar_url`, opts);
             profiles = pRes.ok ? await sbJson(pRes) : [];
           }
           if (cancelled) return;
@@ -904,18 +964,20 @@ function HomeContent() {
           setTopRatedGames([]);
           setDivisiveGames([]);
         }
+        discoverListsFor.current = sport; // the four lists above now belong to this sport
 
         // Community Lists
-        const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`);
+        const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`, opts);
         const allLists = await sbJson(alRes);
         if (cancelled) return;
         if (allLists && allLists.length > 0) {
           const listIds = allLists.map(l => l.id);
-          const lgRes = await sbFetch(`list_games?list_id=in.(${listIds.join(",")})&select=list_id`);
+          const lgRes = await sbFetch(`list_games?list_id=in.(${listIds.join(",")})&select=list_id`, opts);
           const listGameRows = await sbJson(lgRes);
           const userIdsL = [...new Set(allLists.map(l => l.user_id))];
-          const lpRes = await sbFetch(`profiles?user_id=in.(${userIdsL.join(",")})&select=user_id,handle,display_name`);
+          const lpRes = await sbFetch(`profiles?user_id=in.(${userIdsL.join(",")})&select=user_id,handle,display_name`, opts);
           const lProfiles = await sbJson(lpRes);
+          if (cancelled) return;
           const lProfMap = {};
           (lProfiles || []).forEach(p => { lProfMap[p.user_id] = p; });
           const countByList = {};
@@ -926,11 +988,16 @@ function HomeContent() {
             .sort((a, b) => b.gameCount - a.gameCount)
             .slice(0, 10));
         }
-      } catch (e) { console.error("Discover load:", e); if (!cancelled) setDiscoverError(true); }
+      } catch (e) {
+        if (cancelled) return; // left the tab or sport, or gave up above: already dealt with
+        console.error("Discover load:", e);
+        failed();
+      }
+      clearTimeout(giveUp);
       if (!cancelled) setDiscoverLoading(false);
     }
     loadDiscover();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearTimeout(giveUp); };
   }, [tab, sport, discoverRetry]);
 
   // Load players list — full league roster merged with community MVP/Letdown picks
@@ -1298,7 +1365,7 @@ function HomeContent() {
           const t = byGame[r.game_id] || (byGame[r.game_id] = { sum: 0, count: 0 });
           t.sum += v; t.count++;
         });
-        setCommunityRatings(Object.fromEntries(Object.entries(byGame).map(([id, t]) => [id, { avg: Math.round((t.sum / t.count) * 10) / 10, count: t.count }])));
+        setCommunityRatings(Object.fromEntries(Object.entries(byGame).map(([id, t]) => [id, { avg: Number((t.sum / t.count).toFixed(1)), count: t.count }])));
       } catch (e) { /* cards just show without a community average */ }
     })();
     return () => { cancelled = true; };
@@ -1307,33 +1374,45 @@ function HomeContent() {
   const diaryEntries = [...logs].sort((a, b) => (b.week || 0) - (a.week || 0));
 
   // Quick-rate from a game card: upsert the rating and update local logs.
+  // Answers true when the rating is stored and false when it is not, so the
+  // card can keep its panel open for another try.
   const quickRate = async (g, rating) => {
-    if (!user) { router.push("/login"); return; }
+    if (!user) { router.push("/login"); return false; }
     const existing = gl(g.id);
+    // A score is only stored once the game is over. A row saved during play
+    // would keep that moment's score for good, so it is left empty and the
+    // server fills the final in later.
+    const finalScore = g.isFinal ? { away_score: g.away.score, home_score: g.home.score } : null;
     const base = {
       game_id: g.id, user_id: user.id, sport: g.sport,
       away_team: g.away.abbr, home_team: g.home.abbr,
-      away_score: g.away.score, home_score: g.home.score,
+      away_score: null, home_score: null, ...finalScore,
       season: g.season, week: g.week,
-      game_date: g.gameDate || null,
+      game_date: g.gameDate || gameDay(g.startISO) || null, // NFL cards go by week and carry no gameDate
       rating,
     };
     try {
-      const rows = await sbJson(await sbFetch(`ratings?game_id=eq.${g.id}&user_id=eq.${user.id}&select=id`));
-      if (rows.length > 0) {
-        // The row may date from before kickoff (hype, rooting), so bring its score up to date too.
-        await sbFetch(`ratings?id=eq.${rows[0].id}`, { method: "PATCH", body: JSON.stringify({ rating, away_score: g.away.score, home_score: g.home.score }) });
-      } else {
-        await sbFetch(`ratings`, { method: "POST", body: JSON.stringify(base) });
-      }
-      // Update local logs so the card + diary reflect it immediately
+      const look = await sbFetch(`ratings?game_id=eq.${g.id}&user_id=eq.${user.id}&select=id`);
+      // A failed lookup reads as "no row yet" and would post a second row for the game.
+      if (!look.ok) throw new Error(`rating lookup ${look.status}`);
+      const rows = await sbJson(look);
+      // An existing row may date from before kickoff (hype, rooting), so a
+      // finished game brings its score up to date too.
+      const res = rows.length > 0
+        ? await sbFetch(`ratings?id=eq.${rows[0].id}`, { method: "PATCH", body: JSON.stringify({ rating, ...finalScore }) })
+        : await sbFetch(`ratings`, { method: "POST", body: JSON.stringify(base) });
+      // Nothing was stored: leave the card as it was and say so below.
+      if (!res.ok) throw new Error(`rating save ${res.status}`);
+      // Update local logs so the card + diary reflect it immediately. They
+      // carry the same score as the stored row (0 stands for none, as in loadRatings).
+      const shown = finalScore ? { awayScore: g.away.score, homeScore: g.home.score } : null;
       setLogs((prev) => {
         if (prev.some((l) => l.gameId === g.id)) {
-          return prev.map((l) => l.gameId === g.id ? { ...l, rating, awayScore: g.away.score, homeScore: g.home.score } : l);
+          return prev.map((l) => l.gameId === g.id ? { ...l, rating, ...shown } : l);
         }
         return [...prev, {
           gameId: g.id, sport: g.sport, awayTeam: g.away.abbr, homeTeam: g.home.abbr,
-          awayScore: g.away.score, homeScore: g.home.score, favorited: false, pinned: false,
+          awayScore: 0, homeScore: 0, ...shown, favorited: false, pinned: false,
           rating, refRating: 5, entRating: 7, mvp: "", letdown: "", watchHow: "", worthIt: "",
           review: "", week: g.week || 0, season: g.season || 0, gameDate: g.gameDate || "",
           createdAt: new Date().toISOString(),
@@ -1341,7 +1420,12 @@ function HomeContent() {
       });
       setCommunityTick((n) => n + 1); // the card's community average now includes this rating
       refreshShowcase(); // and so does the community sidebar / strip
-    } catch (e) { console.error("Quick rate:", e); }
+      return true;
+    } catch (e) {
+      console.error("Quick rate:", e);
+      window.alert("Couldn't save your rating. Check your connection and try again.");
+      return false;
+    }
   };
 
   // Signed-out visitors pick a rating first: keep it in this browser, then ask
@@ -1349,18 +1433,28 @@ function HomeContent() {
   // Held back while the session is still loading, so a signed-in visitor never
   // sees the guest version of a card.
   const isGuest = !user && !authLoading;
+  // With no saved sign-in the visitor is a guest for certain, before the
+  // session check answers. Lets the phone strip take its place on the first
+  // paint, instead of pushing the page down a moment later.
+  const noSavedSession = useNoSavedSession();
   // Returns true when the visitor is on their way to sign up, false when they stay here.
   const guestRate = (g, rating) => {
     const waiting = readPendingRating();
     const same = !!waiting && String(waiting.gameId) === String(g.id) && waiting.sport === g.sport;
-    // A review written for another game cannot be brought back with a tap, so ask first.
+    // Only a draft this tab wrote a moment ago is this visitor's own. One left
+    // by an earlier visit may be someone else's on a shared device, so it is
+    // treated like a draft for another game, even when the game matches.
+    const mine = same && draftFromThisTab(waiting);
+    // A review that is not being carried over cannot be brought back with a tap, so ask first.
     const review = waiting?.fields?.review;
-    if (!same && typeof review === "string" && review.trim()
+    if (!mine && typeof review === "string" && review.trim()
       && !window.confirm(`You have an unsaved review for ${waiting.label || "another game"}. Replace it with this rating?`)) return false;
     const held = savePendingRating({
       gameId: g.id, sport: g.sport, rating, label: `${g.away.abbr} @ ${g.home.abbr}`,
-      // Same game: only the number changes, the review and other answers stay.
-      ...(same && waiting.fields ? { fields: waiting.fields } : {}),
+      // Their own draft for this game: only the number changes, the review and
+      // other answers stay. Saving stamps the draft as this tab's, so answers
+      // from anyone else's draft must never be copied in here.
+      ...(mine && waiting.fields ? { fields: waiting.fields } : {}),
     });
     if (!held) {
       window.alert("This browser is blocking storage for this site, so we can't hold your rating while you sign up.");
@@ -1473,8 +1567,9 @@ function HomeContent() {
           </div>
         )}
         {/* What the community is saying, as one slim scrolling row. Phones and
-            tablets only: on desktop the sidebar carries it. */}
-        {isGuest && tab === "games" && !isDesktop && (
+            tablets only: on desktop the sidebar carries it. Guests only; a
+            browser with no saved sign-in does not wait for the session check. */}
+        {!user && (!authLoading || noSavedSession) && tab === "games" && !isDesktop && (
           <div className="lg:hidden">
             <CommunityShowcase variant="strip" />
           </div>
@@ -1525,7 +1620,7 @@ function HomeContent() {
                   <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} className="flex items-center gap-2.5 p-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 transition-colors">
                     <span className="w-9 h-9 flex items-center justify-center rounded-lg font-extrabold text-sm shrink-0" style={badgeStyle(rc(l.rating))}>{l.rating}</span>
                     <div className="flex-1 min-w-0">
-                      <div className="text-xs font-bold text-white truncate">{l.awayTeam} {l.awayScore} — {l.homeTeam} {l.homeScore}</div>
+                      <div className="text-xs font-bold text-white truncate">{bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || <>{l.awayTeam} {l.awayScore} — {l.homeTeam} {l.homeScore}</>}</div>
                       <div className="text-[11px] text-zinc-400">{sportEmoji(l.sport)} {yrsAgo} {yrsAgo === 1 ? "year" : "years"} ago today</div>
                     </div>
                     <span className="text-zinc-500 text-xs shrink-0">→</span>
@@ -1667,7 +1762,14 @@ function HomeContent() {
                 ))}
               </div>
             )}
-            {!loading && filtered.length === 0 && <div className="text-center py-16"><div className="text-5xl mb-3">🔍</div><div className="text-zinc-400">No games found</div></div>}
+            {/* The scoreboard request failed and there is nothing loaded to show: say so and offer a retry. */}
+            {!loading && gamesFailed && statusCounts.all === 0 && (
+              <div className="text-center py-16" role="status">
+                <div className="text-sm text-zinc-300">Couldn&apos;t load games right now.</div>
+                <button onClick={() => setRefreshKey((k) => k + 1)} className="mt-3 px-5 h-10 rounded-xl bg-zinc-800 border border-zinc-700 text-white text-sm font-bold">Try again</button>
+              </div>
+            )}
+            {!loading && filtered.length === 0 && !(gamesFailed && statusCounts.all === 0) && <div className="text-center py-16"><div className="text-5xl mb-3">🔍</div><div className="text-zinc-400">No games found</div></div>}
             <GameAlerts user={user} variant="card" />
             {/* Your week in ratings — stories */}
             {user && (() => {
@@ -1813,7 +1915,7 @@ function HomeContent() {
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                       <span className="text-lg font-extrabold w-6 text-center text-red-500">#{i + 1}</span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-bold text-white truncate">{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</div>
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
                         <div className="text-[11px] text-zinc-400">{[whenLabel(g.sample.sport, g.sample.week, g.sample.season, g.sample.game_date), `${g.count} ${g.count === 1 ? "rating" : "ratings"}`].filter(Boolean).join(" · ")}</div>
                       </div>
                       <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base shrink-0" style={badgeStyle(avgColor(g.avg))}>{g.avg}</div>
@@ -1832,7 +1934,7 @@ function HomeContent() {
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                       <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-bold text-white truncate">{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</div>
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
                         <div className="text-[11px] text-zinc-400">{[whenLabel(g.sample.sport, g.sample.week, g.sample.season, g.sample.game_date), `${g.count} ${g.count === 1 ? "rating" : "ratings"}`].filter(Boolean).join(" · ")}</div>
                       </div>
                       <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base shrink-0" style={badgeStyle(avgColor(g.avg))}>{g.avg}</div>
@@ -1852,7 +1954,7 @@ function HomeContent() {
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                       <span className="text-base font-extrabold w-5 text-center" style={{ color: readable(i === 0 ? "#a855f7" : "#a1a1aa") }}>{i + 1}</span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-bold text-white truncate">{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</div>
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
                         <div className="text-[11px] text-zinc-400">{g.count} {g.count === 1 ? "rating" : "ratings"} · avg {g.avg} · ±{g.spread.toFixed(1)} spread</div>
                       </div>
                       <div className="w-11 h-11 flex flex-col items-center justify-center font-bold rounded-xl text-purple-300 bg-purple-500/15 border border-purple-500/30 shrink-0">
@@ -1871,22 +1973,22 @@ function HomeContent() {
                 <h3 className="text-base font-bold text-white mb-3">🏆 Top Raters</h3>
                 {topRaters.map((r, i) => (
                   <div key={r.user_id} className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-                    <Link href={r.profile?.handle ? `/u/${r.profile.handle}` : "#"} className="flex items-center gap-3 flex-1">
+                    <Link href={r.profile?.handle ? `/u/${r.profile.handle}` : "#"} className="flex items-center gap-3 flex-1 min-w-0">
                       <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                       {r.profile?.avatar_url ? (
-                        <img src={r.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full" />
+                        <img src={r.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full shrink-0" />
                       ) : (
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-red-600 to-red-900 flex items-center justify-center text-xs font-bold text-white">
+                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-red-600 to-red-900 flex items-center justify-center text-xs font-bold text-white shrink-0">
                           {(r.profile?.display_name || r.profile?.handle || "?")[0]?.toUpperCase()}
                         </div>
                       )}
-                      <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{r.profile?.display_name || (r.profile?.handle ? `@${r.profile.handle}` : "Anonymous")}</div>
-                        <div className="text-[11px] text-zinc-400">{r.count} {r.count === 1 ? "rating" : "ratings"} · avg {r.avg}{r.reviews > 0 && ` · ${r.reviews} ${r.reviews === 1 ? "review" : "reviews"}`}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{r.profile?.display_name || (r.profile?.handle ? `@${r.profile.handle}` : "Anonymous")}</div>
+                        <div className="text-[11px] text-zinc-400 truncate">{r.count} {r.count === 1 ? "rating" : "ratings"} · avg {r.avg}{r.reviews > 0 && ` · ${r.reviews} ${r.reviews === 1 ? "review" : "reviews"}`}</div>
                       </div>
                     </Link>
                     {user && r.user_id !== user.id && (
-                      <button onClick={() => toggleFollow(r.user_id)} className={`text-xs px-3 py-1.5 rounded-full font-bold whitespace-nowrap ${following.includes(r.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600/10 text-red-400"}`}>
+                      <button onClick={() => toggleFollow(r.user_id)} className={`shrink-0 text-xs px-3 py-1.5 rounded-full font-bold whitespace-nowrap ${following.includes(r.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600/10 text-red-400"}`}>
                         {following.includes(r.user_id) ? "Following" : "+ Follow"}
                       </button>
                     )}
@@ -1979,7 +2081,7 @@ function HomeContent() {
                 value={playerSearch}
                 onChange={(e) => setPlayerSearch(e.target.value)}
                 placeholder={`Search all ${sportLabel(sport)} players…`}
-                className="w-full px-3 py-2.5 mb-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 placeholder:text-zinc-500"
+                className="w-full px-3 py-2.5 mb-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 placeholder:text-zinc-400"
               />
 
               {/* Loading with progress */}
@@ -2094,7 +2196,7 @@ function HomeContent() {
                           <span className="font-bold">{r.profile?.display_name || `@${r.profile?.handle || "anon"}`}</span>
                           <span className="text-zinc-400"> rated</span>
                         </div>
-                        <div className="text-sm font-bold text-white mt-0.5">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
+                        <div className="text-sm font-bold text-white mt-0.5">{bareMatchup(r.away_team, r.away_score, r.home_team, r.home_score, r.sport) || <>{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</>}</div>
                         {r.review && <div className="text-xs text-zinc-400 italic mt-1 min-w-0 [overflow-wrap:anywhere]">&quot;{r.review}&quot;</div>}
                         <div className="text-[11px] text-zinc-400 mt-1">{[(r.sport || "nfl") === "nfl" ? whenLabel("nfl", r.week) : "", new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })].filter(Boolean).join(" · ")}</div>
                       </div>
@@ -2109,20 +2211,20 @@ function HomeContent() {
                     <h3 className="text-base font-bold text-white mb-3">👀 People to Follow</h3>
                     {suggestedUsers.map((s) => (
                       <div key={s.user_id} className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800">
-                        <Link href={s.profile?.handle ? `/u/${s.profile.handle}` : "#"} className="flex items-center gap-3 flex-1">
+                        <Link href={s.profile?.handle ? `/u/${s.profile.handle}` : "#"} className="flex items-center gap-3 flex-1 min-w-0">
                           {s.profile?.avatar_url ? (
-                            <img src={s.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full" />
+                            <img src={s.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full shrink-0" />
                           ) : (
-                            <div className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold text-white bg-gradient-to-br from-red-600 to-red-900">
+                            <div className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white bg-gradient-to-br from-red-600 to-red-900">
                               {(s.profile?.display_name || s.profile?.handle || "?")[0]?.toUpperCase()}
                             </div>
                           )}
-                          <div className="flex-1">
-                            <div className="text-sm font-bold text-white">{s.profile?.display_name || `@${s.profile?.handle}`}</div>
-                            <div className="text-[11px] text-zinc-400">{s.count} {s.count === 1 ? "rating" : "ratings"}</div>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-bold text-white truncate">{s.profile?.display_name || `@${s.profile?.handle}`}</div>
+                            <div className="text-[11px] text-zinc-400 truncate">{s.count} {s.count === 1 ? "rating" : "ratings"}</div>
                           </div>
                         </Link>
-                        <button onClick={() => toggleFollow(s.user_id)} className={`text-xs px-3 py-1.5 rounded-full font-bold ${following.includes(s.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600 text-white"}`}>
+                        <button onClick={() => toggleFollow(s.user_id)} className={`shrink-0 text-xs px-3 py-1.5 rounded-full font-bold ${following.includes(s.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600 text-white"}`}>
                           {following.includes(s.user_id) ? "Following" : "+ Follow"}
                         </button>
                       </div>
@@ -2218,14 +2320,14 @@ function HomeContent() {
                 <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 cursor-pointer hover:-translate-y-0.5 transition-transform">
                   <Bdg r={l.rating} />
                   <div className="flex-1 min-w-0">
-                    {g ? (
+                    {g && g.away && g.home ? (/* tennis matches have no home and away: use the stored row */
                       <>
                         <div className="text-sm font-bold text-white">{g.away.abbr} {g.away.score} — {g.home.abbr} {g.home.score}</div>
                         <div className="text-[11px] text-zinc-400">{isDateSport(l.sport) ? g.shortDate : `${nflWeekLabel(g.week)} · ${g.shortDate}`}</div>
                       </>
                     ) : (
                       <>
-                        <div className="text-sm font-bold text-white">{l.awayTeam && l.homeTeam ? `${l.awayTeam} ${l.awayScore} — ${l.homeTeam} ${l.homeScore}` : "Game rated"}</div>
+                        <div className="text-sm font-bold text-white">{l.awayTeam && l.homeTeam ? (bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || `${l.awayTeam} ${l.awayScore} — ${l.homeTeam} ${l.homeScore}`) : "Game rated"}</div>
                         <div className="text-[11px] text-zinc-400">{whenLabel(l.sport, l.week, l.season, l.gameDate)}</div>
                       </>
                     )}
@@ -2439,7 +2541,7 @@ function HomeContent() {
                     return (
                       <Link key={id} href={gameHref(id, sp, l?.gameDate || g?.gameDate)} className="block">
                         <div className="p-2.5 rounded-lg bg-zinc-950 border-l-2 border-red-600 hover:bg-zinc-900 transition-colors">
-                          <div className="text-xs font-bold text-white">{awayAbbr} {awayScore}—{homeAbbr} {homeScore}</div>
+                          <div className="text-xs font-bold text-white">{bareMatchup(awayAbbr, awayScore, homeAbbr, homeScore, sp) || <>{awayAbbr} {awayScore}—{homeAbbr} {homeScore}</>}</div>
                           {when && <div className="text-[11px] text-zinc-400">{when}</div>}
                           {l?.rating > 0 && <div className="text-base font-extrabold mt-1" style={{ color: readable(rc(l.rating)) }}>{l.rating}</div>}
                         </div>
@@ -2478,16 +2580,18 @@ function HomeContent() {
                           return (
                           <div key={gm.id} className="flex items-center justify-between rounded-lg hover:bg-zinc-800 transition-colors">
                             <Link href={gameHref(gm.game_id, mine?.sport, mine?.gameDate)} className="flex-1 min-w-0 p-2">
-                              <div className="text-xs font-bold text-white">{gm.away_team} {gm.away_score} — {gm.home_team} {gm.home_score}</div>
+                              <div className="text-xs font-bold text-white">{bareMatchup(gm.away_team, gm.away_score, gm.home_team, gm.home_score, mine?.sport) || <>{gm.away_team} {gm.away_score} — {gm.home_team} {gm.home_score}</>}</div>
                               {when && <div className="text-[11px] text-zinc-400">{when}</div>}
                             </Link>
                             <button onClick={async (e) => {
                               e.preventDefault();
                               e.stopPropagation();
                               try {
-                                await sbFetch(`list_games?id=eq.${gm.id}`, { method: "DELETE" });
+                                const res = await sbFetch(`list_games?id=eq.${gm.id}`, { method: "DELETE" });
+                                // Still in the list on the server: keep the row here too.
+                                if (!res.ok) throw new Error(`list remove ${res.status}`);
                                 setListGames(prev => ({ ...prev, [l.id]: (prev[l.id] || []).filter(x => x.id !== gm.id) }));
-                              } catch (err) { console.error(err); }
+                              } catch (err) { console.error(err); window.alert("Couldn't remove it. Try again."); }
                             }} className="shrink-0 p-2 text-[11px] text-zinc-400 hover:text-red-400">remove</button>
                           </div>
                           );
@@ -2571,7 +2675,7 @@ function HomeContent() {
                       {best && (
                         <Link href={gameHref(best.gameId, best.sport, best.gameDate)} className="flex items-center gap-2 bg-white/10 rounded-lg p-2 hover:bg-white/15 transition-colors">
                           <span className="text-[10px] font-bold uppercase tracking-wider w-16 shrink-0">Top game</span>
-                          <span className="text-xs font-bold flex-1 truncate">{best.awayTeam} {best.awayScore}–{best.homeTeam} {best.homeScore}</span>
+                          <span className="text-xs font-bold flex-1 truncate">{bareMatchup(best.awayTeam, best.awayScore, best.homeTeam, best.homeScore, best.sport) || <>{best.awayTeam} {best.awayScore}–{best.homeTeam} {best.homeScore}</>}</span>
                           <span className="text-sm font-extrabold shrink-0">{best.rating}</span>
                         </Link>
                       )}
@@ -2719,7 +2823,7 @@ function HomeContent() {
                       {topRated.map((l, i) => (
                         <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} className="flex items-center gap-2 py-1.5 hover:bg-zinc-900 rounded-lg px-1.5 -mx-1.5 transition-colors">
                           <span className="text-xs font-extrabold w-4" style={{ color: rankColor(i) }}>{i + 1}</span>
-                          <div className="flex-1 text-xs font-bold text-white">{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</div>
+                          <div className="flex-1 text-xs font-bold text-white">{bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || <>{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</>}</div>
                           <span className="text-xs text-zinc-400 shrink-0">{whenLabel(l.sport, l.week, null, l.gameDate)}</span>
                           <span className="text-sm font-extrabold" style={{ color: readable(rc(l.rating)) }}>{l.rating}</span>
                         </Link>
@@ -2779,7 +2883,7 @@ function HomeContent() {
                 <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} onClick={() => setBarDrilldown(null)} className="block">
                   <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                     <div className="flex-1">
-                      <div className="text-sm font-bold text-white">{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</div>
+                      <div className="text-sm font-bold text-white">{bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || <>{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</>}</div>
                       <div className="text-[11px] text-zinc-400">{whenLabel(l.sport, l.week, l.season, l.gameDate)}</div>
                       {l.review && <div className="text-xs text-zinc-400 italic mt-1 line-clamp-2">&quot;{l.review}&quot;</div>}
                     </div>
@@ -3078,7 +3182,7 @@ function HomeContent() {
                       {avatar}
                       <div className="flex-1 min-w-0">
                         <div className="text-xs text-white"><span className="font-bold">{name}</span> <span className="text-zinc-400">rated</span></div>
-                        <div className="text-sm font-bold text-white truncate">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(r.away_team, r.away_score, r.home_team, r.home_score, r.sport) || <>{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</>}</div>
                         <div className="text-[11px] text-zinc-400">{when}</div>
                       </div>
                       <div className="w-9 h-9 flex items-center justify-center font-extrabold rounded-lg text-sm shrink-0" style={badgeStyle(rc(parseFloat(r.rating)))}>{parseFloat(r.rating).toFixed(1)}</div>
