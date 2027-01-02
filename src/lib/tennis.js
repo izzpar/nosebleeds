@@ -100,10 +100,15 @@ export async function fetchTennisMatch(matchId, dateStr, league) {
   const order = league ? [league, ...TENNIS_LEAGUES.filter((l) => l !== league)] : TENNIS_LEAGUES;
   const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
   const date = dateStr || today;
+  let failed = false;
   for (const l of order) {
     const matches = await fetchLeagueDate(l, date);
-    const found = (matches || []).find((m) => m.id === String(matchId));
+    if (matches === null) { failed = true; continue; }
+    const found = matches.find((m) => m.id === String(matchId));
     if (found) return found;
   }
+  // A tour that could not be read may be the one holding this match, so that
+  // is "could not load", not "not found".
+  if (failed) throw new Error("tennis scoreboard unavailable");
   return null;
 }
