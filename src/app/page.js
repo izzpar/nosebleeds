@@ -20,6 +20,7 @@ import { savePendingRating, readPendingRating, draftFromThisTab } from "@/lib/pe
 import { onColor, readable, avgColor, rankColor } from "@/lib/colors";
 import { bareMatchup } from "@/lib/scoreLine";
 import { isSampleAccount, isTestReview } from "@/lib/samples";
+import ListPrivacy from "@/components/ListPrivacy";
 import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
@@ -1003,27 +1004,18 @@ function HomeContent() {
         }
         discoverListsFor.current = sport; // the four lists above now belong to this sport
 
-        // Community Lists
-        const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`, opts);
-        const allLists = (await sbJson(alRes)).filter((l) => l && !isSampleAccount(l.user_id));
+        // Community Lists: the public ones with games in them (see public_lists in setup.sql)
+        const alRes = await sbFetch(`rpc/public_lists`, opts);
         if (cancelled) return;
-        if (allLists && allLists.length > 0) {
-          const listIds = allLists.map(l => l.id);
-          const lgRes = await sbFetch(`list_games?list_id=in.(${listIds.join(",")})&select=list_id`, opts);
-          const listGameRows = await sbJson(lgRes);
-          const userIdsL = [...new Set(allLists.map(l => l.user_id))];
-          const lpRes = await sbFetch(`profiles?user_id=in.(${userIdsL.join(",")})&select=user_id,handle,display_name`, opts);
-          const lProfiles = await sbJson(lpRes);
-          if (cancelled) return;
+        if (alRes.ok) {
+          const allLists = (await sbJson(alRes)).filter((l) => l.id && !isSampleAccount(l.user_id)).slice(0, 10);
           const lProfMap = {};
-          (lProfiles || []).forEach(p => { lProfMap[p.user_id] = p; });
-          const countByList = {};
-          (listGameRows || []).forEach(lg => { countByList[lg.list_id] = (countByList[lg.list_id] || 0) + 1; });
-          setCommunityLists(allLists
-            .map(l => ({ ...l, gameCount: countByList[l.id] || 0, profile: lProfMap[l.user_id] }))
-            .filter(l => l.gameCount > 0)
-            .sort((a, b) => b.gameCount - a.gameCount)
-            .slice(0, 10));
+          if (allLists.length > 0) {
+            const lpRes = await sbFetch(`profiles?user_id=in.(${[...new Set(allLists.map((l) => l.user_id))].join(",")})&select=user_id,handle,display_name`, opts);
+            (lpRes.ok ? await sbJson(lpRes) : []).forEach((p) => { lProfMap[p.user_id] = p; });
+          }
+          if (cancelled) return;
+          setCommunityLists(allLists.map((l) => ({ ...l, gameCount: l.game_count, profile: lProfMap[l.user_id] })));
         }
       } catch (e) {
         if (cancelled) return; // left the tab or sport, or gave up above: already dealt with
@@ -2606,13 +2598,14 @@ function HomeContent() {
                     <div className="flex justify-between items-center">
                       <div className="text-sm font-bold text-white">{l.icon} {l.name}</div>
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-zinc-400">{games.length} {games.length === 1 ? "game" : "games"}</span>
+                        <span className="text-[11px] text-zinc-400">{l.visibility === "public" ? "Public · " : l.visibility === "link" ? "Link only · " : ""}{games.length} {games.length === 1 ? "game" : "games"}</span>
                         <Link href={`/list/${l.id}`} onClick={(e) => e.stopPropagation()} className="text-[11px] text-red-400 hover:text-red-300 font-semibold">Open ↗</Link>
                         <span className="text-zinc-500 text-xs">{selectedListId === l.id ? "▼" : "▶"}</span>
                       </div>
                     </div>
                     {selectedListId === l.id && (
                       <div className="mt-2 pt-2 border-t border-zinc-800">
+                        <div className="pb-2"><ListPrivacy list={l} games={games.length} onChange={(next) => setLists((prev) => prev.map((x) => (x.id === next.id ? { ...x, visibility: next.visibility } : x)))} /></div>
                         {games.length === 0 && <div className="text-[11px] text-zinc-400 py-2">No games in this list yet.</div>}
                         {games.map((gm) => {
                           const mine = gl(gm.game_id); // list rows carry no sport; your own rating of the game does
@@ -3131,7 +3124,7 @@ function HomeContent() {
         <div className="fixed inset-0 bg-black/60 z-[200] flex items-center justify-center p-5" onClick={() => setShowNewList(false)}>
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-sm bg-zinc-900 rounded-2xl p-5 border border-zinc-800">
             <div className="text-base font-bold text-white mb-3">Create New List</div>
-            <input value={newListName} onChange={(e) => setNewListName(e.target.value)} placeholder="List name..." autoFocus
+            <input value={newListName} onChange={(e) => setNewListName(e.target.value)} placeholder="List name..." autoFocus maxLength={80}
               className="w-full p-3 rounded-xl bg-zinc-950 border border-zinc-800 text-white text-sm outline-none mb-3" />
             <div className="flex gap-2">
               <button onClick={async () => {

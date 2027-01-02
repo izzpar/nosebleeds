@@ -104,6 +104,7 @@ export default function PublicProfile({ params }) {
   const [likesReceived, setLikesReceived] = useState(0);
   const [tasteMatch, setTasteMatch] = useState(null); // { pct, common } vs the viewer
   const [sharedGames, setSharedGames] = useState([]); // head-to-head: games both rated
+  const [publicLists, setPublicLists] = useState([]); // lists they made public, with a game count
 
   useEffect(() => {
     let cancelled = false;
@@ -140,6 +141,17 @@ export default function PublicProfile({ params }) {
         const rRes = await read(`ratings?user_id=eq.${profileData.user_id}&public=eq.true&rating=not.is.null&order=created_at.desc&select=*`);
         const ratingsData = rRes.ok ? await sbJson(rRes) : [];
         setRatings(ratingsData);
+
+        // Lists they made public, on their own: a slow or failed answer must not
+        // hold up or cut short the rest of the page. Private and link-only ones are
+        // never asked for here, their owner's own view included.
+        (async () => {
+          try {
+            const plRes = await read(`rpc/public_lists?p_user=${profileData.user_id}`);
+            const pl = plRes.ok ? await sbJson(plRes) : [];
+            if (!cancelled) setPublicLists(pl.filter((l) => l.id).map((l) => ({ ...l, count: l.game_count })));
+          } catch (e) { console.error("Profile lists:", e); }
+        })();
 
         // Load follow counts
         const fcRes = await read(`follows?following_id=eq.${profileData.user_id}&select=id`, { headers: { "Prefer": "count=exact" } });
@@ -350,6 +362,20 @@ export default function PublicProfile({ params }) {
                   <span className="w-9 h-9 flex items-center justify-center rounded-lg font-extrabold text-sm shrink-0" style={{ backgroundColor: ratingColor(s.theirs), color: onColor(ratingColor(s.theirs)) }}>{s.theirs}</span>
                 </div>
               </GameLink>
+            ))}
+          </div>
+        )}
+
+        {/* Public lists */}
+        {publicLists.length > 0 && (
+          <div className="rounded-2xl p-4 bg-zinc-900 border border-zinc-800 mb-4">
+            <h3 className="text-base font-bold text-white mb-3">Lists</h3>
+            {publicLists.map((l) => (
+              <Link key={l.id} href={`/list/${l.id}`} className="flex items-center gap-3 p-2.5 rounded-lg bg-zinc-950 mb-2 hover:bg-zinc-800 transition-colors">
+                <span className="text-lg shrink-0">{l.icon || "📋"}</span>
+                <span className="flex-1 min-w-0 text-sm font-bold text-white truncate">{l.name}</span>
+                <span className="shrink-0 text-[11px] text-zinc-400">{l.count} {l.count === 1 ? "game" : "games"}</span>
+              </Link>
             ))}
           </div>
         )}

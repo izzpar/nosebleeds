@@ -178,3 +178,58 @@ create trigger predictions_guard before insert or update on public.predictions
 -- Rows with no user (old imports) are left alone.
 create unique index if not exists ratings_one_per_user_game
   on public.ratings (user_id, game_id) where user_id is not null;
+
+-- 📋 Lists: private (owner only), link (anyone with the address), public (also
+-- on the owner's profile, and possibly in Discover). Every existing list stays
+-- private. Run as one script, before the site version that uses it.
+alter table public.lists add column if not exists visibility text not null default 'private';
+alter table public.lists drop constraint if exists lists_visibility_check;
+alter table public.lists add constraint lists_visibility_check check (visibility in ('private', 'link', 'public'));
+
+-- The tables stay readable by the owner only. Everyone else sees shared lists
+-- through the two functions below, so they can never be searched or counted.
+drop policy if exists "view public lists" on public.lists;
+drop policy if exists "view games of public lists" on public.list_games;
+
+-- Games can only be added to your own list. Before, the row only had to carry
+-- your own user id, so it could be filed under somebody else's list.
+drop policy if exists "insert own list_games" on public.list_games;
+create policy "insert own list_games" on public.list_games for insert with check (
+  auth.uid() = user_id
+  and exists (select 1 from public.lists l where l.id = list_games.list_id and l.user_id = auth.uid()));
+
+-- One list by its exact id, for the list page. Null for a private list that is
+-- not yours, the same answer as for an id that does not exist.
+create or replace function public.shared_list(p_list uuid) returns json
+language sql stable security definer set search_path = '' as $$
+  select json_build_object(
+    'list', json_build_object('id', l.id, 'user_id', l.user_id, 'name', l.name, 'icon', l.icon, 'created_at', l.created_at, 'visibility', l.visibility),
+    'games', coalesce((
+      select json_agg(json_build_object('id', g.id, 'game_id', g.game_id, 'away_team', g.away_team, 'home_team', g.home_team,
+        'away_score', g.away_score, 'home_score', g.home_score, 'week', g.week, 'season', g.season) order by g.created_at)
+      from public.list_games g where g.list_id = l.id and g.user_id = l.user_id), '[]'::json))
+  from public.lists l
+  where l.id = p_list and (l.visibility in ('link', 'public') or l.user_id = auth.uid());
+$$;
+revoke all on function public.shared_list(uuid) from public;
+grant execute on function public.shared_list(uuid) to anon, authenticated;
+
+-- Public lists with at least one game: one person's (their profile), or the
+-- fullest ones from everybody, two per person at most (Discover).
+create or replace function public.public_lists(p_user uuid default null)
+returns table (id uuid, name text, icon text, user_id uuid, game_count bigint)
+language sql stable security definer set search_path = '' as $$
+  select x.id, x.name, x.icon, x.user_id, x.n from (
+    select l.id, left(l.name, 80) as name, left(l.icon, 16) as icon, l.user_id, c.n, l.created_at,
+      row_number() over (partition by l.user_id order by l.created_at desc) as nth
+    from public.lists l
+    cross join lateral (select count(*) as n from public.list_games g where g.list_id = l.id and g.user_id = l.user_id) c
+    where l.visibility = 'public' and c.n > 0 and (p_user is null or l.user_id = p_user)
+  ) x
+  where p_user is not null or x.nth <= 2
+  order by case when p_user is null then x.n end desc nulls last, x.created_at desc
+  limit 20;
+$$;
+revoke all on function public.public_lists(uuid) from public;
+grant execute on function public.public_lists(uuid) to anon, authenticated;
+notify pgrst, 'reload schema';

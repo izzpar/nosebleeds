@@ -4,9 +4,13 @@ import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { bareMatchup } from "@/lib/scoreLine";
+import ListPrivacy, { setListVisibility } from "@/components/ListPrivacy";
+import { useAuth } from "@/components/AuthProvider";
+import { sbFetch as renewingFetch } from "@/lib/sbrest";
 
 export default function ListPage({ params }) {
   const { id } = use(params);
+  const { user } = useAuth();
   const [list, setList] = useState(null);
   const [games, setGames] = useState([]);
   const [sportOf, setSportOf] = useState({}); // game_id -> "nfl" | "mlb" | "nba" | "nhl"
@@ -18,8 +22,8 @@ export default function ListPage({ params }) {
   const [attempt, setAttempt] = useState(0); // bumped by "Try again" to load again
   const [copied, setCopied] = useState(false);
 
-  // `anon` leaves the session token off. Lists are readable signed out, so a
-  // request turned away for an expired token can be asked again without one.
+  // `anon` leaves the session token off. Shared lists are readable signed out, so
+  // a request turned away for an expired token can be asked again without one.
   const sbFetch = (path, anon = false) => {
     let token = null;
     if (!anon) {
@@ -49,10 +53,18 @@ export default function ListPage({ params }) {
       try {
         // Check ok before reading rows: a failed answer reads as no rows, which
         // would pass for "no such list" or "no games in it".
-        let lRes = await sbFetch(`lists?id=eq.${id}&select=*`);
-        if (lRes.status === 401) { read = (path) => sbFetch(path, true); lRes = await read(`lists?id=eq.${id}&select=*`); }
+        // shared_list answers with the list and its games when this person may see
+        // it: their own, or one shared by link or made public. Otherwise null.
+        const ask = `rpc/shared_list?p_list=${encodeURIComponent(id)}`;
+        let lRes = await sbFetch(ask);
+        // Expired sign-in: renew it and ask again, so owners still see their private
+        // lists. Only when it cannot be renewed, ask the way a visitor does.
+        if (lRes.status === 401) lRes = await renewingFetch(ask);
+        if (lRes.status === 401) { read = (path) => sbFetch(path, true); lRes = await read(ask); }
         if (lRes.ok) {
-          listData = (await sbJson(lRes))[0] || null;
+          const found = await lRes.json();
+          listData = found?.list || null;
+          g = Array.isArray(found?.games) ? found.games : [];
         } else {
           // The one failed answer that does mean "no such list": the id in the
           // address is not an id at all (a cut-off link), which the database
@@ -62,9 +74,6 @@ export default function ListPage({ params }) {
         }
         if (cancelled) return;
         if (!listData) { setNotFound(true); setLoading(false); return; }
-        const gRes = await read(`list_games?list_id=eq.${id}&order=created_at.asc&select=*`);
-        if (!gRes.ok) throw new Error(`list_games ${gRes.status}`);
-        g = await sbJson(gRes);
       } catch (e) {
         console.error("List load:", e);
         if (!cancelled) { setLoadError(true); setLoading(false); }
@@ -122,7 +131,15 @@ export default function ListPage({ params }) {
     return () => { cancelled = true; };
   }, [id, attempt]);
 
+  const isOwner = !!user && !!list && list.user_id === user.id;
   const share = async () => {
+    // The link of a private list opens for nobody else: offer to open it up first
+    if (isOwner && list.visibility === "private") {
+      if (!window.confirm("This list is private. Let anyone with the link see it?")) return;
+      const stored = await setListVisibility(list.id, "link");
+      if (stored) setList({ ...list, visibility: stored });
+      if (stored !== "link" && stored !== "public") { window.alert("Couldn't change it. Try again."); return; }
+    }
     const url = typeof window !== "undefined" ? window.location.href : "";
     const text = `${list?.icon || "📋"} ${list?.name || "List"} on The Nosebleeds`;
     if (navigator.share) { try { await navigator.share({ title: text, url }); return; } catch (e) {} }
@@ -174,6 +191,7 @@ export default function ListPage({ params }) {
               </Link>
             </div>
           </div>
+          {isOwner && <div className="mt-4"><ListPrivacy list={list} games={games.length} onChange={setList} /></div>}
         </div>
 
         {games.length === 0 ? (
