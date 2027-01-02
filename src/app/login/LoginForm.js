@@ -11,6 +11,20 @@ import { safeNextPath, keepLoginNext, dropLoginNext } from "@/lib/safeNext";
 
 const fmtRating = (r) => (Number.isInteger(r) ? String(r) : r.toFixed(1));
 
+// What to show when signing in or up fails. The auth server's own sentence is
+// shown only for the answers it writes for people (wrong password, address
+// already registered, too many tries: all 4xx). A cut connection or a server
+// fault gets plain words; the raw reply goes to the console.
+const authErrorText = (err) => {
+  const status = typeof err?.status === "number" ? err.status : 0;
+  const text = typeof err?.message === "string" ? err.message.trim() : "";
+  if (status >= 400 && status < 500 && text && !/^[{[<]/.test(text)) return text;
+  console.error("Auth error:", err);
+  return err?.name === "AuthRetryableFetchError" && !status
+    ? "Can't reach the server. Check your connection and try again."
+    : "Something went wrong on our side. Try again in a minute.";
+};
+
 // The release of this tab's claim on a guest rating, queued when the form
 // unmounts (see the effect in LoginForm). Kept out here so the next mount can
 // cancel it: in development React's Strict Mode mounts the form, unmounts it
@@ -142,7 +156,7 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
     if (error) {
       signInOver();
       console.error("Login error:", error);
-      setMsg({ type: "error", text: error.message });
+      setMsg({ type: "error", text: authErrorText(error) });
       setLoading(false);
     }
   };
@@ -174,7 +188,7 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
           password,
           options: { emailRedirectTo: typeof window !== "undefined" ? window.location.origin + "/auth/callback" : undefined },
         });
-        if (error) { signInOver(); setMsg({ type: "error", text: error.message }); setLoading(false); return; }
+        if (error) { signInOver(); setMsg({ type: "error", text: authErrorText(error) }); setLoading(false); return; }
         if (data.session) {
           // Confirmation disabled: signed in immediately
           goAfterAuth(from, groupCode, pending);
@@ -187,12 +201,12 @@ export default function LoginForm({ initialMode = null, initialNext = null }) {
         setLoading(false);
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: mail, password });
-        if (error) { signInOver(); setMsg({ type: "error", text: error.message }); setLoading(false); return; }
+        if (error) { signInOver(); setMsg({ type: "error", text: authErrorText(error) }); setLoading(false); return; }
         goAfterAuth(from, groupCode, pending);
       }
     } catch (err) {
       signInOver();
-      setMsg({ type: "error", text: err.message || "Something went wrong." });
+      setMsg({ type: "error", text: authErrorText(err) });
       setLoading(false);
     }
   };

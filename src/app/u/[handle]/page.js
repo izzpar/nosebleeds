@@ -8,6 +8,7 @@ import Logo from "@/components/Logo";
 import { repScore, repTier, nextTier, tierProgress } from "@/lib/reputation";
 import { onColor, readable, ratingColor } from "@/lib/colors";
 import { sbFetch, sbJson } from "@/lib/sbrest";
+import { bareMatchup } from "@/lib/scoreLine";
 
 // The route hands over the handle as it is in the address bar, still
 // percent-encoded. Decode it once so the lookup can encode it exactly once.
@@ -70,6 +71,10 @@ function matchupLabel(r, sep = " — ") {
     const league = SPORT_NAME[rowSport(r)];
     return r.sport === "tennis" ? "Tennis match" : league ? `${league} game` : "Game";
   }
+  // No score yet, or the 0 and 0 an older row was saved with before the game: the
+  // plain matchup ("WSH @ JAX"), as on every other screen, not a 0 to 0 result.
+  const bare = bareMatchup(r.away_team, r.away_score, r.home_team, r.home_score, r.sport);
+  if (bare) return bare;
   const side = (team, score) => `${team || "?"}${score != null && score !== "" ? ` ${score}` : ""}`;
   return `${side(r.away_team, r.away_score)}${sep}${side(r.home_team, r.home_score)}`;
 }

@@ -280,9 +280,13 @@ export default function StreakPage() {
         setMyStreakPicks(refreshed);
         setToast(todaysPick ? "Today's pick changed" : "Locked in — good luck! 🔥");
       } else {
-        setToast("Error saving pick");
+        console.error("Streak pick save:", res.status);
+        setToast("Couldn't save your pick. Try again.");
       }
-    } catch (e) { setToast("Error: " + e.message); }
+    } catch (e) {
+      console.error("Streak pick save:", e);
+      setToast("Couldn't save your pick. Try again.");
+    }
     setSaving(null);
     setTimeout(() => setToast(""), 2200);
   }
@@ -290,10 +294,17 @@ export default function StreakPage() {
   async function handleCheck() {
     if (!user || checking) return;
     setChecking(true);
-    const n = await settleStreak(myStreakPicks);
-    const refreshed = await sbJson(await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`));
-    setMyStreakPicks(refreshed);
-    setToast(n > 0 ? `${n} result${n === 1 ? "" : "s"} in` : "No finished games yet");
+    try {
+      const n = await settleStreak(myStreakPicks);
+      const res = await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`);
+      // A failed reload must not empty the list: sbJson here reads an error body as no picks.
+      if (!res.ok) throw new Error(`streak reload ${res.status}`);
+      setMyStreakPicks(await sbJson(res));
+      setToast(n > 0 ? `${n} result${n === 1 ? "" : "s"} in` : "No finished games yet");
+    } catch (e) {
+      console.error("Streak check:", e);
+      setToast("Couldn't check results");
+    }
     setChecking(false);
     setTimeout(() => setToast(""), 2200);
   }

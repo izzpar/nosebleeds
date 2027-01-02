@@ -63,8 +63,14 @@ export default function GroupPage({ params }) {
         return { ...m, count: mine.length, avg: mine.length ? mine.reduce((s, r) => s + parseFloat(r.rating), 0) / mine.length : null };
       }).sort((x, y) => y.count - x.count || (y.avg || 0) - (x.avg || 0));
       const byGame = {};
-      rows.forEach((r) => { const g = (byGame[r.game_id] = byGame[r.game_id] || { ...r, s: 0, n: 0 }); g.s += parseFloat(r.rating); g.n += 1; });
-      const top = Object.values(byGame).filter((g) => g.n >= 2).sort((x, y) => y.s / y.n - x.s / x.n)[0] || null;
+      rows.forEach((r) => {
+        const g = (byGame[r.game_id] = byGame[r.game_id] || { ...r, s: 0, n: 0 });
+        // The first row of a game can lack team names: take them from one that has them.
+        if (!(g.away_team && g.home_team) && r.away_team && r.home_team) Object.assign(g, { away_team: r.away_team, home_team: r.home_team, away_score: r.away_score, home_score: r.home_score, sport: r.sport });
+        g.s += parseFloat(r.rating); g.n += 1;
+      });
+      // A game nobody named cannot be shown, so it cannot be the game of the week.
+      const top = Object.values(byGame).filter((g) => g.n >= 2 && g.away_team && g.home_team).sort((x, y) => y.s / y.n - x.s / x.n)[0] || null;
       setWeek({ board, top });
     })();
   }, [tab, members]);

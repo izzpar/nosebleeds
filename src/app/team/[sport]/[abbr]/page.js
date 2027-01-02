@@ -3,7 +3,7 @@ import { useState, useEffect, use } from "react";
 import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
-import { onColor, readable, rankColor } from "@/lib/colors";
+import { avgColor, onColor, readable, rankColor } from "@/lib/colors";
 import { bareMatchup } from "@/lib/scoreLine";
 
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
@@ -105,7 +105,7 @@ export default function TeamPage({ params }) {
           <div className="text-sm font-bold text-white">{bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
           <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{sport === "nfl" && g.week ? ` · ${nflWeekLabel(g.week)}` : g.season ? ` · ${g.season}` : ""}</div>
         </div>
-        <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg), color: onColor(rc(g.avg)) }}>{g.avg.toFixed(1)}</div>
+        <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: avgColor(g.avg.toFixed(1)), color: onColor(avgColor(g.avg.toFixed(1))) }}>{g.avg.toFixed(1)}</div>
       </div>
     </Link>
   );

@@ -2,22 +2,9 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
-import { onColor, rankColor } from "@/lib/colors";
+import { avgColor, onColor, rankColor } from "@/lib/colors";
 import { bareMatchup } from "@/lib/scoreLine";
 
-function rc(r) {
-  const n = Math.round(r);
-  if (n <= 1) return "#7f1d1d";
-  if (n === 2) return "#dc2626";
-  if (n === 3) return "#f87171";
-  if (n === 4) return "#fb923c";
-  if (n === 5) return "#fbbf24";
-  if (n === 6) return "#facc15";
-  if (n === 7) return "#a3e635";
-  if (n === 8) return "#4ade80";
-  if (n === 9) return "#22c55e";
-  return "#15803d";
-}
 const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒", tennis: "🎾" };
 // Sports that have a page to open. Ratings from anything else are left out
 // because there is nowhere to send the tap.
@@ -121,7 +108,7 @@ export default function TrendingPage() {
                 <div className="text-sm font-bold text-white truncate">{SPORT_EMOJI[g.sport] || ""} {bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score, g.sport) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
                 <div className="text-[10px] text-zinc-400">🔥 {g.count} {g.count === 1 ? "rating" : "ratings"} in this window</div>
               </div>
-              <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg), color: onColor(rc(g.avg)) }}>{g.avg.toFixed(1)}</div>
+              <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: avgColor(g.avg.toFixed(1)), color: onColor(avgColor(g.avg.toFixed(1))) }}>{g.avg.toFixed(1)}</div>
             </div>
           </Link>
         ))}

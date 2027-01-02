@@ -97,16 +97,16 @@ export function AuthProvider({ children }) {
     } catch (e) {}
 
     const draft = readPendingRating();
+    let stopWaiting; // ends a hidden tab's wait to be looked at (below)
     if (draft) {
-      const mine = draftFromThisTab(draft);
-      // A background tab that did not write the draft leaves it to the tab that did.
-      if (mine || document.visibilityState === "visible") {
-        // The game page saves the draft and clears it. Send them there once per
-        // draft only: if that page could not save it, the leftover draft must not
-        // keep pulling them back (it expires on its own after a day).
+      // The game page saves the draft and clears it. Send them there once per
+      // draft only: if that page could not save it, the leftover draft must not
+      // keep pulling them back (it expires on its own after a day).
+      const sendOnce = (d) => {
+        const mine = draftFromThisTab(d);
         let firstTime = false;
         try {
-          const stamp = String(draft.ts);
+          const stamp = String(d.ts);
           // The tab that wrote the draft keeps its own once-per-draft mark, so
           // another tab cannot use up its turn. It sets the shared mark too, so
           // a second window that hears of the sign-in later stays where it is.
@@ -117,17 +117,34 @@ export function AuthProvider({ children }) {
             firstTime = true;
           }
         } catch (e) {}
-        if (firstTime) {
-          const onThatGame = window.location.pathname === `/game/${draft.gameId}`
-            && (new URLSearchParams(window.location.search).get("sport") || "nfl") === draft.sport;
-          if (!onThatGame) router.replace(pendingGameHref(draft));
-          return;
-        }
+        if (!firstTime) return false;
+        const onThatGame = window.location.pathname === `/game/${d.gameId}`
+          && (new URLSearchParams(window.location.search).get("sport") || "nfl") === d.sport;
+        if (!onThatGame) router.replace(pendingGameHref(d));
+        return true;
+      };
+      if (draftFromThisTab(draft) || document.visibilityState === "visible") {
+        if (sendOnce(draft)) return;
+      } else {
+        // A background tab that did not write the draft leaves it to the tab
+        // that did. There may be no such tab, so when this tab is looked at and
+        // the draft is still waiting, it takes its turn then. If the tab that
+        // wrote it has acted meanwhile, the draft is gone or the shared mark is
+        // set, and nothing happens.
+        const onLook = () => {
+          if (document.visibilityState !== "visible") return;
+          document.removeEventListener("visibilitychange", onLook);
+          const d = readPendingRating();
+          if (d) sendOnce(d);
+        };
+        document.addEventListener("visibilitychange", onLook);
+        stopWaiting = () => document.removeEventListener("visibilitychange", onLook);
       }
     }
 
     // Google brings them back to the home page; carry on to where they were.
     if (loginNext && window.location.pathname === "/") router.replace(loginNext);
+    return stopWaiting;
   }, [userId, router]);
 
   useEffect(() => {

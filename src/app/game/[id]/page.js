@@ -872,6 +872,10 @@ export default function GamePage({ params }) {
   const [fav, setFav] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [userMoods, setUserMoods] = useState([]);
+  // One save at a time for each of these controls (see toggleFav, toggleMood)
+  const favBusy = useRef(false);
+  const pinBusy = useRef(false);
+  const moodSave = useRef({ busy: false, want: null });
 
   // Hype / anticipation (for upcoming games)
   const [hype, setHype] = useState(0);          // this user's anticipation 1-10, 0 = not set
@@ -884,6 +888,7 @@ export default function GamePage({ params }) {
   // feature gracefully when the `rooting_for` column hasn't been added yet.
   const [rootingFor, setRootingFor] = useState("");       // this user's pick (team abbr)
   const [rootingCounts, setRootingCounts] = useState({}); // { abbr: count }
+  const [rootSaving, setRootSaving] = useState(false);    // a pick is being saved (see pickRooting)
   const [rootingReady, setRootingReady] = useState(false);
 
   // Lists
@@ -952,13 +957,23 @@ export default function GamePage({ params }) {
     setStep(0);
     setRatingReload((n) => n + 1);
   });
+  // The same can happen while nothing is being offered: the tab that wrote the
+  // draft saves it just after this tab looked their rating up and found none.
+  // This page would go on saying "Rate Game" over a saved rating, and a second
+  // save from here would blank its review. So look the rating up again then.
+  const draftLeftStorage = useEffectEvent((oldValue) => {
+    if (draftOffered) { draftSettledElsewhere(); return; }
+    let thisGame = false;
+    try { thisGame = String(JSON.parse(oldValue)?.gameId) === String(id); } catch (e) {}
+    if (thisGame && !logged) setRatingReload((n) => n + 1);
+  });
   useEffect(() => {
-    if (!draftOffered) return;
+    if (!userId) return;
     // The browser sends this to the other tabs only, never to the one that made the change
-    const onStorage = (e) => { if (e.key === PENDING_KEY && e.newValue === null) draftSettledElsewhere(); };
+    const onStorage = (e) => { if (e.key === PENDING_KEY && e.newValue === null) draftLeftStorage(e.oldValue); };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [draftOffered]);
+  }, [userId]);
 
   // Load game
   // "<id>:<sport>" of the game already held. When only the URL's sport was
@@ -1496,36 +1511,78 @@ export default function GamePage({ params }) {
   };
 
   const pickRooting = async (abbr) => {
-    if (!requireAuth()) return;
+    // One save at a time: a tap while the last pick is still being saved is ignored
+    if (!requireAuth() || rootSaving) return;
+    setRootSaving(true);
     const prev = rootingFor;
     const next = rootingFor === abbr ? "" : abbr; // tap your team again to clear
-    setRootingFor(next);
-    setRootingCounts((c) => {
-      const n = { ...c };
-      if (prev) n[prev] = Math.max(0, (n[prev] || 0) - 1);
-      if (next) n[next] = (n[next] || 0) + 1;
-      return n;
-    });
-    await upsertRating({ rooting_for: next || null }, next ? "Rooting locked in 🙌" : "Cleared");
+    // Moves the viewer's own vote in the poll from one side to the other ("" is no vote)
+    const move = (from, to) => {
+      setRootingFor(to);
+      setRootingCounts((c) => {
+        const n = { ...c };
+        if (from) n[from] = Math.max(0, (n[from] || 0) - 1);
+        if (to) n[to] = (n[to] || 0) + 1;
+        return n;
+      });
+    };
+    move(prev, next);
+    try {
+      // Not stored: put the vote and the counts back
+      if (!(await upsertRating({ rooting_for: next || null }, next ? "Rooting locked in 🙌" : "Cleared"))) move(next, prev);
+    } finally { setRootSaving(false); }
   };
 
   // Fave and Pin flip at once and are put back if the save did not go through,
-  // so the button never shows a state the server does not have
-  const toggleFav = async () => { const next = !fav; setFav(next); if (!(await upsertRating({ favorited: next }, next ? "Favorited" : "Unfavorited"))) setFav(!next); };
-  const togglePin = async () => { const next = !pinned; setPinned(next); if (!(await upsertRating({ pinned: next }, next ? "Pinned" : "Unpinned"))) setPinned(!next); };
+  // so the button never shows a state the server does not have. A tap while that
+  // button's save is still out is ignored: two taps whose saves both failed were
+  // put back in the wrong order and left the button lit with nothing stored.
+  const toggleFav = async () => {
+    if (favBusy.current) return;
+    favBusy.current = true;
+    const next = !fav;
+    setFav(next);
+    try { if (!(await upsertRating({ favorited: next }, next ? "Favorited" : "Unfavorited"))) setFav(!next); }
+    finally { favBusy.current = false; }
+  };
+  const togglePin = async () => {
+    if (pinBusy.current) return;
+    pinBusy.current = true;
+    const next = !pinned;
+    setPinned(next);
+    try { if (!(await upsertRating({ pinned: next }, next ? "Pinned" : "Unpinned"))) setPinned(!next); }
+    finally { pinBusy.current = false; }
+  };
+  // Each tap shows at once. Saves go out one at a time and always carry the
+  // whole list: a tap that lands while a save is out is sent when that save
+  // returns, so picking several tags quickly stores all of them. If a save
+  // fails, the chips go back to the last list the server took.
   const toggleMood = async (m) => {
     const next = userMoods.includes(m) ? userMoods.filter(x => x !== m) : [...userMoods, m];
     setUserMoods(next);
-    await upsertRating({ moods: next }, "Mood updated");
+    const s = moodSave.current;
+    s.want = next;
+    if (s.busy) return;
+    s.busy = true;
+    let saved = userMoods; // no save was out, so the list before this tap is what the server has
+    try {
+      while (s.want !== saved) {
+        const sending = s.want;
+        if (!(await upsertRating({ moods: sending }, "Mood updated"))) { s.want = saved; setUserMoods(saved); break; }
+        saved = sending;
+      }
+    } finally { s.busy = false; }
   };
 
   const saveHype = async () => {
     if (!requireAuth()) return;
     setSavingHype(true);
-    await upsertRating({ anticipation: hypeDraft }, "Hype saved 🔥");
-    const wasSet = hype > 0;
-    setHype(hypeDraft);
+    const ok = await upsertRating({ anticipation: hypeDraft }, "Hype saved 🔥");
     setSavingHype(false);
+    // Not stored (the error is showing): keep the meter open on their number so
+    // they can try again, and leave the button on the hype the server has
+    if (!ok) return;
+    setHype(hypeDraft);
     setShowHype(false);
     // Refresh community hype
     try {
@@ -1774,6 +1831,10 @@ export default function GamePage({ params }) {
       // They already rated this game. Don't replace it quietly: open the sheet
       // with the new values and let them save or close.
       clearPendingRating();
+      // "Rate Game" tapped before their own rating had loaded may already be
+      // offering this draft (openRatingSheet). It is now shown over their rating
+      // and is gone from storage, so the note must be "You already rated...".
+      setDraftOffered(false);
       setSheetBackup({ rating, refR, entR, mvp, letdown, watchHow, worthIt, review });
       loadSheetValues(v);
       setStep(0);

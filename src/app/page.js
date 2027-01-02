@@ -220,9 +220,15 @@ const useIsDesktop = () => useSyncExternalStore(subscribeDesktop, () => window.m
 // True when this browser holds no saved sign-in (the key sbFetch looks for).
 // Read straight from storage while rendering, so it is known on the very first
 // render in the browser. False on the server, while hydrating, and when storage
-// is blocked: then the page waits for the session check as before.
+// is blocked: then the page waits for the session check as before. Also false
+// when a sign-in is arriving in the address (back from Google or an email
+// link): it is not stored yet, so the page waits for the session check.
+let signInArriving = false; // kept for this page load: the address is cleaned once the session is stored
 const noSessionKey = () => {
-  try { return !Object.keys(localStorage).some((k) => k.includes("auth-token")); } catch (e) { return false; }
+  try {
+    if (signInArriving || /(^|[#&])access_token=/.test(window.location.hash)) { signInArriving = true; return false; }
+    return !Object.keys(localStorage).some((k) => k.includes("auth-token"));
+  } catch (e) { return false; }
 };
 const subscribeNothing = () => () => {}; // nothing to listen for: the answer is only needed before sign-in state is known
 const useNoSavedSession = () => useSyncExternalStore(subscribeNothing, noSessionKey, () => false);
@@ -1497,9 +1503,12 @@ function HomeContent() {
   // "On This Day" — your own ratings logged on this calendar date in past years
   const onThisDay = (() => {
     const now = new Date();
-    const mmdd = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    // created_at is UTC: compare the day and the year on the visitor's own calendar.
     return ratedLogs
-      .filter((l) => l.createdAt && l.createdAt.slice(5, 10) === mmdd && new Date(l.createdAt).getFullYear() < now.getFullYear())
+      .filter((l) => {
+        const d = new Date(l.createdAt);
+        return !isNaN(d) && d.getMonth() === now.getMonth() && d.getDate() === now.getDate() && d.getFullYear() < now.getFullYear();
+      })
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   })();
 
