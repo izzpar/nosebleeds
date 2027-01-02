@@ -251,6 +251,13 @@ async function fetchGameForSport(id, sport) {
         else delete teamStats[side].runnersLeftOnBase;
       }
     });
+    // ESPN leaves the number out when a team stranded nobody. If the other team
+    // has one, this game does carry it, so the gap means 0.
+    for (const [side, other] of [["away", "home"], ["home", "away"]]) {
+      if (teamStats[other].runnersLeftOnBase && !teamStats[side].runnersLeftOnBase && teamStats[side].hits) {
+        teamStats[side].runnersLeftOnBase = { label: "LOB", value: "0" };
+      }
+    }
 
     // Full player stats by category, per team. NFL uses category.name (passing/
     // rushing/…), MLB category.type (batting/pitching), NHL category.name

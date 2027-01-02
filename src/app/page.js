@@ -19,7 +19,7 @@ import Logo from "@/components/Logo";
 import { savePendingRating, readPendingRating, draftFromThisTab } from "@/lib/pendingRating";
 import { onColor, readable, avgColor, rankColor } from "@/lib/colors";
 import { bareMatchup } from "@/lib/scoreLine";
-import { isSampleAccount } from "@/lib/samples";
+import { isSampleAccount, isTestReview } from "@/lib/samples";
 import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
@@ -404,6 +404,7 @@ function HomeContent() {
   const [nflSynced, setNflSynced] = useState(false);
   const [nflSyncFailed, setNflSyncFailed] = useState(false); // the live-week request failed: the week on screen is only the guess
   const [nflSyncTry, setNflSyncTry] = useState(0); // bumped to ask for the live week again
+  const weekPicked = useRef(false); // the visitor chose a week or season: the live-week answer must not move them
   // The live season/week as ESPN reports them — remembered so switching back
   // from last season returns to the current week.
   const [liveSeason, setLiveSeason] = useState(year);
@@ -448,17 +449,27 @@ function HomeContent() {
     (async () => {
       let ok = false;
       try {
-        const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard`);
-        if (!r.ok) throw new Error(`scoreboard ${r.status}`); // an error answer is not an offseason
-        const d = await r.json();
+        const ask = async () => {
+          const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard`);
+          if (!r.ok) throw new Error(`scoreboard ${r.status}`); // an error answer is not an offseason
+          return r.json();
+        };
+        // One dropped request must not leave the page on a guessed Week 1: ask once more.
+        const d = await ask().catch(async () => { await new Promise((res) => setTimeout(res, 800)); return cancelled ? null : ask(); });
         if (cancelled) return;
-        if (d?.season?.year) { setYear(d.season.year); setLiveSeason(d.season.year); }
+        const live = d?.season?.year;
+        if (live) {
+          // A picked week keeps its season only if the selector offers that season; otherwise it was just the guess.
+          setYear((y) => (weekPicked.current && (y === live || y === live - 1) ? y : live));
+          setLiveSeason(live);
+        }
         const w = d?.week?.number;
         const lw = d?.season?.type === 2 && w >= 1 && w <= 18 ? w
           : d?.season?.type === 1 ? 1 // preseason → upcoming week 1
           : d?.season?.type === 3 ? nflSlot(3, w) // playoffs → that round
           : 22; // offseason → the Super Bowl
-        setWeek(lw); setLiveWeek(lw);
+        if (!weekPicked.current) setWeek(lw);
+        setLiveWeek(lw);
         const allFinal = (d?.events || []).length > 0 && d.events.every((e) => e?.status?.type?.completed);
         setNflDoneWeek(d?.season?.type === 2 || d?.season?.type === 3 ? (allFinal ? lw : lw - 1) : d?.season?.type === 1 ? 0 : 22);
         const lastFinal = Math.max(0, ...(d?.events || []).filter((e) => e?.status?.type?.completed).map((e) => Date.parse(e.date) || 0));
@@ -619,12 +630,14 @@ function HomeContent() {
   }, [week, year, sport, tab, selectedDate]);
   const nflSeasons = [liveSeason, liveSeason - 1]; // current + last season only
   // Last season opens on its Super Bowl; the current season on the live week.
-  const pickSeason = (y) => { setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
+  // Choosing the current season means "take me to the live week", so it is not a pick.
+  const pickSeason = (y) => { weekPicked.current = y !== liveSeason; setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
+  const pickWeek = (w) => { weekPicked.current = true; setWeek(w); };
   // Reload the games on screen (Try again, pull to refresh). If the live week
-  // was never learned and the guess is still the week selected, ask for it
-  // again first: the games load waits for it, so a retry opens the live week.
+  // was never learned, ask for it again first: the games load waits for it, so a
+  // retry opens the live week, or stays on the week the visitor picked.
   const reloadGames = () => {
-    if (nflSyncFailed && year === liveSeason && week === liveWeek) { setNflSynced(false); setNflSyncTry((n) => n + 1); }
+    if (nflSyncFailed) { setNflSynced(false); setNflSyncTry((n) => n + 1); }
     setRefreshKey((k) => k + 1);
   };
 
@@ -918,7 +931,7 @@ function HomeContent() {
             if (!byUser[r.user_id]) byUser[r.user_id] = { count: 0, sum: 0, reviews: 0 };
             byUser[r.user_id].count++;
             byUser[r.user_id].sum += parseFloat(r.rating);
-            if (r.review) byUser[r.user_id].reviews++;
+            if (r.review && !isTestReview(r.review)) byUser[r.user_id].reviews++;
           });
           // Rank first, then look up names only for the 10 shown — one lookup for
           // every rater made the request too long and it failed (nameless rows).
@@ -992,7 +1005,7 @@ function HomeContent() {
 
         // Community Lists
         const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`, opts);
-        const allLists = await sbJson(alRes);
+        const allLists = (await sbJson(alRes)).filter((l) => l && !isSampleAccount(l.user_id));
         if (cancelled) return;
         if (allLists && allLists.length > 0) {
           const listIds = allLists.map(l => l.id);
@@ -1033,8 +1046,8 @@ function HomeContent() {
       setRosterProgress(rosterCache[sport] ? 100 : 0);
       try {
         // 1. Community picks from Supabase
-        const res = await sbFetch(`ratings?public=eq.true&sport=eq.${sport}&or=(mvp.not.is.null,letdown.not.is.null)&select=mvp,letdown,rating,game_id&order=created_at.desc&limit=2000`);
-        const rows = await sbJson(res);
+        const res = await sbFetch(`ratings?public=eq.true&sport=eq.${sport}&or=(mvp.not.is.null,letdown.not.is.null)&select=user_id,mvp,letdown,rating,game_id&order=created_at.desc&limit=2000`);
+        const rows = (await sbJson(res)).filter((r) => r && !isSampleAccount(r.user_id));
         if (cancelled) return;
         const picks = {};
         rows.forEach(r => {
@@ -1677,7 +1690,7 @@ function HomeContent() {
                 </label>
                 <div ref={weekRowRef} className="flex gap-1.5 overflow-x-auto min-w-0">
                   {weeks.map((w) => (
-                    <button key={w} onClick={() => setWeek(w)} data-active={week === w} aria-label={nflWeekLabel(w, true)}
+                    <button key={w} onClick={() => pickWeek(w)} data-active={week === w} aria-label={nflWeekLabel(w, true)}
                       className={`min-w-9 h-9 px-2.5 rounded-full text-xs font-bold shrink-0 transition-all ${week === w ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>{NFL_ROUNDS[w] ? NFL_ROUNDS[w].short : w}</button>
                   ))}
                 </div>

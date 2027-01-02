@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { onColor, ratingColor } from "@/lib/colors";
 import { isSampleAccount } from "@/lib/samples";
@@ -31,16 +31,26 @@ export default function GameReviews({ ratings }) {
   const linkedAt = linked ? reviews.findIndex((r) => String(r.id).toLowerCase() === linked) : -1;
   const found = linkedAt >= 0;
 
+  // Has the visitor moved the page since this link was opened? Listened for from
+  // the start, not from when the review arrives: on a slow connection they may
+  // already be reading something else by then.
+  const moved = useRef(false);
+  useEffect(() => {
+    if (!linked) return;
+    moved.current = false; // a newly chosen link starts fresh
+    const onMove = () => { moved.current = true; };
+    const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
+    moves.forEach((e) => window.addEventListener(e, onMove, { passive: true }));
+    return () => moves.forEach((e) => window.removeEventListener(e, onMove));
+  }, [linked]);
+
   // Bring the linked review into view. Parts of the page above it are still
   // arriving, so line it up again a few times, until the visitor moves the page.
   useEffect(() => {
     if (!found) return;
-    const go = () => document.getElementById(`review-${linked}`)?.scrollIntoView({ block: "center" });
+    const go = () => { if (!moved.current) document.getElementById(`review-${linked}`)?.scrollIntoView({ block: "center" }); };
     const timers = [0, 300, 900, 1800].map((ms) => setTimeout(go, ms));
-    const stop = () => timers.forEach(clearTimeout);
-    const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
-    moves.forEach((e) => window.addEventListener(e, stop, { passive: true }));
-    return () => { stop(); moves.forEach((e) => window.removeEventListener(e, stop)); };
+    return () => timers.forEach(clearTimeout);
   }, [found, linked]);
 
   if (reviews.length === 0) return null;

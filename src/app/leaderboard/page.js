@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
+import { isSampleAccount } from "@/lib/samples";
 import { useAuth } from "@/components/AuthProvider";
 import { repScore, repTier } from "@/lib/reputation";
 import { readable, rankColor } from "@/lib/colors";
@@ -71,7 +72,7 @@ export default function LeaderboardPage() {
         // Group by user, split by mode
         const byUser = {};
         preds.forEach(p => {
-          if (!p.user_id) return;
+          if (!p.user_id || isSampleAccount(p.user_id)) return;
           if (!byUser[p.user_id]) byUser[p.user_id] = { pickem: [], streak: [] };
           if (p.mode === "streak") byUser[p.user_id].streak.push(p);
           else byUser[p.user_id].pickem.push(p);
@@ -152,7 +153,7 @@ export default function LeaderboardPage() {
         follows.forEach((f) => { if (f.following_id) ensure(f.following_id).followers++; });
         const list = Object.entries(stats)
           .map(([uid, s]) => ({ user_id: uid, ...s, rep: repScore(s) }))
-          .filter((x) => x.rep > 0)
+          .filter((x) => x.rep > 0 && !isSampleAccount(x.user_id))
           .sort((a, b) => b.rep - a.rep)
           .slice(0, 50);
         let profMap = {};
