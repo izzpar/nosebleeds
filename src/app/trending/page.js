@@ -4,6 +4,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import { avgColor, onColor, rankColor } from "@/lib/colors";
 import { bareMatchup } from "@/lib/scoreLine";
+import { isSampleAccount } from "@/lib/samples";
 
 const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒", tennis: "🎾" };
 // Sports that have a page to open. Ratings from anything else are left out
@@ -39,7 +40,7 @@ export default function TrendingPage() {
       setLoading(true);
       try {
         const since = new Date(Date.now() - days * 86400000).toISOString();
-        const rows = await sbJson(await sbFetch(`ratings?public=eq.true&rating=not.is.null&created_at=gte.${since}&order=created_at.desc&limit=600&select=game_id,sport,game_date,away_team,home_team,away_score,home_score,rating,created_at`));
+        const rows = (await sbJson(await sbFetch(`ratings?public=eq.true&rating=not.is.null&created_at=gte.${since}&order=created_at.desc&limit=600&select=user_id,game_id,sport,game_date,away_team,home_team,away_score,home_score,rating,created_at`))).filter((r) => !isSampleAccount(r.user_id));
         if (cancelled) return;
         const byGame = {};
         rows.forEach((r) => {

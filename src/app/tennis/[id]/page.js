@@ -75,6 +75,8 @@ export default function TennisMatchPage({ params }) {
 
   const [match, setMatch] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false); // the scoreboard could not be read
+  const [attempt, setAttempt] = useState(0); // bumped by Try again
 
   const [rating, setRating] = useState(7);
   const [worthIt, setWorthIt] = useState("");
@@ -91,11 +93,12 @@ export default function TennisMatchPage({ params }) {
     let cancelled = false;
     (async () => {
       setLoading(true);
-      const m = await fetchTennisMatch(id, dateParam, league);
-      if (!cancelled) { setMatch(m); setLoading(false); }
+      let m = null, failed = false;
+      try { m = await fetchTennisMatch(id, dateParam, league); } catch (e) { failed = true; }
+      if (!cancelled) { setMatch(m); setLoadFailed(failed); setLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, [id, dateParam, league]);
+  }, [id, dateParam, league, attempt]);
 
   // User's existing rating
   useEffect(() => {
@@ -197,7 +200,8 @@ export default function TennisMatchPage({ params }) {
   if (!match) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-4">
       <div className="text-4xl">🎾</div>
-      <div className="text-zinc-400">Match not found</div>
+      <div className="text-zinc-400">{loadFailed ? "Couldn't load this match." : "Match not found"}</div>
+      {loadFailed && <button onClick={() => setAttempt((n) => n + 1)} className="px-4 py-2 rounded-lg bg-zinc-800 text-white text-sm font-semibold hover:bg-zinc-700">Try again</button>}
       <Link href="/?tab=games" className="text-red-400 text-sm font-semibold">← Back to games</Link>
     </div>
   );

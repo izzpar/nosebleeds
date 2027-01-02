@@ -11,6 +11,7 @@ import PlayerGrades from "@/components/PlayerGrades";
 import PlayByPlay from "@/components/PlayByPlay";
 import GameCenter from "@/components/GameCenter";
 import GroupRatings from "@/components/GroupRatings";
+import GameReviews from "@/components/GameReviews";
 import { useSearchParams, useRouter } from "next/navigation";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
@@ -215,10 +216,17 @@ async function fetchGameForSport(id, sport) {
     // Extract team-level stats from boxscore (NFL = flat, MLB = nested in categories)
     const teamStats = { away: {}, home: {} };
     (d.boxscore?.teams || []).forEach((team) => {
-      const abbr = team.team?.abbreviation;
-      const side = abbr === ho.team?.abbreviation ? "home" : "away";
+      const isSide = (c) => (team.team?.id != null && c.team?.id != null
+        ? String(team.team.id) === String(c.team.id) : team.team?.abbreviation === c.team?.abbreviation);
+      const side = isSide(ho) ? "home" : isSide(aw) ? "away" : null;
+      if (!side) return;
+      // Baseball sends batting, pitching and fielding with the same stat names:
+      // "runs" is runs scored in one and runs allowed in the next. The comparison
+      // is about what each team did at the plate, so only batting is read.
+      const hasBatting = (team.statistics || []).some((x) => Array.isArray(x.stats) && x.name === "batting");
       (team.statistics || []).forEach((stat) => {
         if (Array.isArray(stat.stats)) {
+          if (hasBatting && stat.name !== "batting") return;
           // MLB-style: stat is a category (batting/pitching/fielding) containing stats[]
           stat.stats.forEach((s) => {
             teamStats[side][s.name] = {
@@ -234,7 +242,22 @@ async function fetchGameForSport(id, sport) {
           };
         }
       });
+      if (hasBatting) {
+        // The batting group's "runners left on base" adds up every batter's own
+        // count, so one stranded runner is counted several times. The team's real
+        // number comes separately; without it the line is left out.
+        const lob = (team.details || []).flatMap((x) => x.stats || []).find((s) => s.name === "teamLOB");
+        if (lob?.displayValue != null) teamStats[side].runnersLeftOnBase = { label: "LOB", value: String(lob.displayValue) };
+        else delete teamStats[side].runnersLeftOnBase;
+      }
     });
+    // ESPN leaves the number out when a team stranded nobody. If the other team
+    // has one, this game does carry it, so the gap means 0.
+    for (const [side, other] of [["away", "home"], ["home", "away"]]) {
+      if (teamStats[other].runnersLeftOnBase && !teamStats[side].runnersLeftOnBase && teamStats[side].hits) {
+        teamStats[side].runnersLeftOnBase = { label: "LOB", value: "0" };
+      }
+    }
 
     // Full player stats by category, per team. NFL uses category.name (passing/
     // rushing/…), MLB category.type (batting/pitching), NHL category.name
@@ -1084,7 +1107,7 @@ export default function GamePage({ params }) {
     let cancelled = false;
     async function loadCommunity() {
       try {
-        const res = await sbFetch(`ratings?game_id=eq.${id}&public=eq.true&rating=not.is.null&select=rating,user_id`);
+        const res = await sbFetch(`ratings?game_id=eq.${id}&public=eq.true&rating=not.is.null&select=id,rating,user_id,review,created_at`);
         // A failed request says nothing about who has rated: leave what is showing
         if (!res.ok) return;
         const data = await sbJson(res);
@@ -1095,12 +1118,12 @@ export default function GamePage({ params }) {
           // (some old rows have no user_id; leave them out of the lookup, they count as neutral)
           const userIds = [...new Set(data.map(r => r.user_id).filter(Boolean))];
           const profiles = userIds.length > 0
-            ? await sbJson(await sbFetch(`profiles?user_id=in.(${userIds.join(",")})&select=user_id${favSelect}`))
+            ? await sbJson(await sbFetch(`profiles?user_id=in.(${userIds.join(",")})&select=user_id,handle,display_name${favSelect}`))
             : [];
           if (cancelled) return;
           const pmap = {};
           (profiles || []).forEach(p => { pmap[p.user_id] = p; });
-          const enriched = data.map(r => ({ ...r, favorite_team: pmap[r.user_id]?.favorite_team || null }));
+          const enriched = data.map(r => ({ ...r, profile: pmap[r.user_id] || null, favorite_team: pmap[r.user_id]?.favorite_team || null }));
           setAllCommunityRatings(enriched);
         } else {
           setAllCommunityRatings([]);
@@ -1776,16 +1799,16 @@ export default function GamePage({ params }) {
       setReveal(crowdOf(allCommunityRatings));
       // Refresh community via direct fetch
       try {
-        const cRes = await sbFetch(`ratings?game_id=eq.${id}&public=eq.true&rating=not.is.null&select=rating,user_id`);
+        const cRes = await sbFetch(`ratings?game_id=eq.${id}&public=eq.true&rating=not.is.null&select=id,rating,user_id,review,created_at`);
         const refreshed = await sbJson(cRes);
         if (refreshed && refreshed.length > 0) {
           const userIds = [...new Set(refreshed.map(r => r.user_id).filter(Boolean))];
           const profiles = userIds.length > 0
-            ? await sbJson(await sbFetch(`profiles?user_id=in.(${userIds.join(",")})&select=user_id${favSelect}`))
+            ? await sbJson(await sbFetch(`profiles?user_id=in.(${userIds.join(",")})&select=user_id,handle,display_name${favSelect}`))
             : [];
           const pmap = {};
           (profiles || []).forEach(p => { pmap[p.user_id] = p; });
-          const enriched = refreshed.map(r => ({ ...r, favorite_team: pmap[r.user_id]?.favorite_team || null }));
+          const enriched = refreshed.map(r => ({ ...r, profile: pmap[r.user_id] || null, favorite_team: pmap[r.user_id]?.favorite_team || null }));
           setAllCommunityRatings(enriched);
           // The crowd may not have been loaded yet when the card first went up
           // (a rating saved straight after sign-in): bring it up to date, unless dismissed.
@@ -2144,6 +2167,8 @@ export default function GamePage({ params }) {
           )}
         </div>
         )}
+
+        {!g.isPre && <GameReviews ratings={allCommunityRatings} />}
 
         {/* Rooting poll — who's pulling for who. Stays open after the final, so fans can say who they backed. */}
         {rootingReady && (() => {
@@ -2781,10 +2806,11 @@ export default function GamePage({ params }) {
                           const awayStat = g.teamStats.away[key];
                           const homeStat = g.teamStats.home[key];
                           if (!awayStat && !homeStat) return null;
-                          const awayNum = parseFloat((awayStat?.value || "").split("-")[0]) || 0;
-                          const homeNum = parseFloat((homeStat?.value || "").split("-")[0]) || 0;
+                          // A missing number shows as a dash, and is never compared as if it were 0
+                          const awayNum = parseFloat(String(awayStat?.value ?? "").split("-")[0]);
+                          const homeNum = parseFloat(String(homeStat?.value ?? "").split("-")[0]);
                           let awayWin = false, homeWin = false;
-                          if (awayNum !== homeNum) {
+                          if (!isNaN(awayNum) && !isNaN(homeNum) && awayNum !== homeNum) {
                             if (lowerBetter) {
                               awayWin = awayNum < homeNum;
                               homeWin = homeNum < awayNum;
@@ -2795,9 +2821,9 @@ export default function GamePage({ params }) {
                           }
                           return (
                             <div key={key} className="grid grid-cols-3 items-center py-1.5 border-b border-zinc-800 last:border-b-0">
-                              <div className={`text-sm font-bold text-left ${awayWin ? "text-white" : "text-zinc-400"}`}>{awayStat?.value || "—"}</div>
+                              <div className={`text-sm font-bold text-left ${awayWin ? "text-white" : "text-zinc-400"}`}>{awayStat?.value ?? "—"}</div>
                               <div className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider text-center">{label}</div>
-                              <div className={`text-sm font-bold text-right ${homeWin ? "text-white" : "text-zinc-400"}`}>{homeStat?.value || "—"}</div>
+                              <div className={`text-sm font-bold text-right ${homeWin ? "text-white" : "text-zinc-400"}`}>{homeStat?.value ?? "—"}</div>
                             </div>
                           );
                         })}

@@ -4,6 +4,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { sbFetch, sbJson } from "@/lib/sbrest";
 import { avgColor, onColor, readable } from "@/lib/colors";
+import { isSampleAccount, isTestReview } from "@/lib/samples";
 
 // What the community is saying, for someone who has never been here: how
 // differently each team's fans rated the same game, and the newest reviews.
@@ -20,13 +21,15 @@ const SPORTS = ["nfl", "mlb", "nba", "nhl"];
 const FAV_COLUMN = { nfl: "favorite_team", mlb: "favorite_team_mlb", nba: "favorite_team_nba", nhl: "favorite_team_nhl" };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RATINGS_QUERY = "ratings?public=eq.true&rating=not.is.null&order=created_at.desc&limit=400"
-  + "&select=user_id,game_id,sport,rating,review,away_team,home_team,away_score,home_score,week,season,game_date,created_at";
+  + "&select=id,user_id,game_id,sport,rating,review,away_team,home_team,away_score,home_score,week,season,game_date,created_at";
 const PROFILE_COLUMNS = "user_id,handle,display_name,favorite_team,favorite_team_mlb,favorite_team_nba,favorite_team_nhl";
 
 const SPLIT_TITLE = "Fans can't agree";
 const REVIEWS_TITLE = "Latest reviews";
 const DIVISIVE_TITLE = "Most divisive";
 const TOP_TITLE = "Highest rated";
+const RECENT_TITLE = "Recently rated";
+const MIN_RANKED = 3; // ratings a game needs to be ranked, and ranked games needed to show a ranking
 
 // 1–10 color scale (matches the rest of the app)
 function rc(r) {
@@ -81,7 +84,7 @@ function matchup(g) {
 function cleanRows(raw) {
   const rows = [];
   for (const r of raw) {
-    if (!r || typeof r !== "object") continue;
+    if (!r || typeof r !== "object" || isSampleAccount(r.user_id)) continue;
     const sport = text(r.sport).toLowerCase();
     const away = text(r.away_team), home = text(r.home_team);
     const id = String(r.game_id ?? "").trim();
@@ -93,6 +96,7 @@ function cleanRows(raw) {
       id, sport, away, home, rating,
       awayScore: score(r.away_score), homeScore: score(r.home_score),
       review: text(r.review),
+      rowId: UUID.test(text(r.id)) ? text(r.id).toLowerCase() : null,
       userId: UUID.test(userId) ? userId : null,
       time: Date.parse(text(r.created_at)) || 0,
     });
@@ -198,12 +202,13 @@ function build(rawRatings, rawProfiles) {
   const perGame = new Map();
   const newest = games.flatMap((g) => g.rows.map((r) => ({ g, r }))).sort((a, b) => b.r.time - a.r.time);
   for (const { g, r } of newest) {
-    if (r.review.length < 3) continue;
+    if (r.review.length < 3 || isTestReview(r.review)) continue;
     const seen = perGame.get(g.key) || 0;
     if (seen >= 2) continue;
     perGame.set(g.key, seen + 1);
     reviews.push({
       kind: "review", key: `review:${g.key}:${reviews.length}`, gameKey: g.key, ...base(g),
+      ...(r.rowId ? { href: `${gameHref(g)}#review-${r.rowId}` } : {}), // lands on the review itself
       rating: r.rating, quote: clipQuote(r.review), name: firstName(r.userId ? profiles.get(r.userId) : null),
     });
     if (reviews.length >= 8) break;
@@ -213,16 +218,22 @@ function build(rawRatings, rawProfiles) {
   const divisive = games.filter((g) => g.count >= 3 && g.spread >= 1)
     .sort((a, b) => b.spread - a.spread || b.count - a.count)
     .map((g) => gameItem(g, DIVISIVE_TITLE, `Ratings from ${oneRating(g.low)} to ${oneRating(g.high)} · ${ratingsLabel(g.count)}`));
-  const top = games.filter((g) => g.avg >= 7)
-    .sort((a, b) => b.avg - a.avg || b.count - a.count || b.time - a.time)
-    .map((g) => gameItem(g, TOP_TITLE, `${ratingsLabel(g.count)} · ${g.sport.toUpperCase()}`));
+  // One fan's 10 is not a ranking. Until enough games have enough ratings, the
+  // newest rated games are listed instead, under a title that says so.
+  const ranked = games.filter((g) => g.count >= MIN_RANKED && g.avg >= 7);
+  const isRanking = ranked.length >= MIN_RANKED;
+  const topTitle = isRanking ? TOP_TITLE : RECENT_TITLE;
+  const top = (isRanking
+    ? ranked.sort((a, b) => b.avg - a.avg || b.count - a.count || b.time - a.time)
+    : [...games].sort((a, b) => b.time - a.time))
+    .map((g) => gameItem(g, topTitle, `${ratingsLabel(g.count)} · ${g.sport.toUpperCase()}`));
 
   // Phone strip: up to 6 cards, fan splits first, then reviews.
   const lead = splits.length ? splits.slice(0, 3) : divisive.slice(0, 2);
   const strip = [...lead, ...reviews].slice(0, 6);
   for (const g of top) {
     if (strip.length >= 4) break; // only pad a thin row
-    if (!strip.some((c) => c.kind !== "review" && c.gameKey === g.gameKey)) strip.push(g);
+    if (!strip.some((c) => (c.kind !== "review" || !isRanking) && c.gameKey === g.gameKey)) strip.push(g);
   }
 
   // Desktop column: titled sections, 3–4 items each.
@@ -230,10 +241,10 @@ function build(rawRatings, rawProfiles) {
   if (splits.length) sidebar.push({ title: SPLIT_TITLE, note: "Same game, rated by each side.", items: splits.slice(0, 3) });
   if (reviews.length) sidebar.push({ title: REVIEWS_TITLE, items: reviews.slice(0, splits.length >= 3 ? 3 : 4) });
   if (!splits.length && divisive.length) sidebar.push({ title: DIVISIVE_TITLE, note: "Games people rated very differently.", items: divisive.slice(0, 3) });
-  const shownGames = new Set(sidebar.flatMap((s) => s.items).filter((i) => i.kind !== "review").map((i) => i.gameKey));
+  const shownGames = new Set(sidebar.flatMap((s) => s.items).filter((i) => i.kind !== "review" || !isRanking).map((i) => i.gameKey));
   const itemsSoFar = sidebar.reduce((n, s) => n + s.items.length, 0);
   const moreTop = top.filter((g) => !shownGames.has(g.gameKey)).slice(0, 3);
-  if (itemsSoFar <= 7 && moreTop.length) sidebar.push({ title: TOP_TITLE, items: moreTop }); // only if there is room
+  if (itemsSoFar <= 7 && moreTop.length) sidebar.push({ title: topTitle, items: moreTop }); // only if there is room
 
   return { strip, sidebar };
 }

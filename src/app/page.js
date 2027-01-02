@@ -19,6 +19,7 @@ import Logo from "@/components/Logo";
 import { savePendingRating, readPendingRating, draftFromThisTab } from "@/lib/pendingRating";
 import { onColor, readable, avgColor, rankColor } from "@/lib/colors";
 import { bareMatchup } from "@/lib/scoreLine";
+import { isSampleAccount, isTestReview } from "@/lib/samples";
 import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
@@ -401,6 +402,9 @@ function HomeContent() {
   const [week, setWeek] = useState(1);
   const [year, setYear] = useState(() => { const d = new Date(); return d.getMonth() >= 2 ? d.getFullYear() : d.getFullYear() - 1; });
   const [nflSynced, setNflSynced] = useState(false);
+  const [nflSyncFailed, setNflSyncFailed] = useState(false); // the live-week request failed: the week on screen is only the guess
+  const [nflSyncTry, setNflSyncTry] = useState(0); // bumped to ask for the live week again
+  const weekPicked = useRef(false); // the visitor chose a week or season: the live-week answer must not move them
   // The live season/week as ESPN reports them — remembered so switching back
   // from last season returns to the current week.
   const [liveSeason, setLiveSeason] = useState(year);
@@ -443,26 +447,39 @@ function HomeContent() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      let ok = false;
       try {
-        const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard`);
-        const d = await r.json();
+        const ask = async () => {
+          const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard`);
+          if (!r.ok) throw new Error(`scoreboard ${r.status}`); // an error answer is not an offseason
+          return r.json();
+        };
+        // One dropped request must not leave the page on a guessed Week 1: ask once more.
+        const d = await ask().catch(async () => { await new Promise((res) => setTimeout(res, 800)); return cancelled ? null : ask(); });
         if (cancelled) return;
-        if (d?.season?.year) { setYear(d.season.year); setLiveSeason(d.season.year); }
+        const live = d?.season?.year;
+        if (live) {
+          // A picked week keeps its season only if the selector offers that season; otherwise it was just the guess.
+          setYear((y) => (weekPicked.current && (y === live || y === live - 1) ? y : live));
+          setLiveSeason(live);
+        }
         const w = d?.week?.number;
         const lw = d?.season?.type === 2 && w >= 1 && w <= 18 ? w
           : d?.season?.type === 1 ? 1 // preseason → upcoming week 1
           : d?.season?.type === 3 ? nflSlot(3, w) // playoffs → that round
           : 22; // offseason → the Super Bowl
-        setWeek(lw); setLiveWeek(lw);
+        if (!weekPicked.current) setWeek(lw);
+        setLiveWeek(lw);
         const allFinal = (d?.events || []).length > 0 && d.events.every((e) => e?.status?.type?.completed);
         setNflDoneWeek(d?.season?.type === 2 || d?.season?.type === 3 ? (allFinal ? lw : lw - 1) : d?.season?.type === 1 ? 0 : 22);
         const lastFinal = Math.max(0, ...(d?.events || []).filter((e) => e?.status?.type?.completed).map((e) => Date.parse(e.date) || 0));
         setNflJustPlayed(Date.now() - lastFinal < 6 * 86400000);
+        ok = true;
       } catch (e) { /* keep the guessed defaults */ }
-      if (!cancelled) setNflSynced(true);
+      if (!cancelled) { setNflSyncFailed(!ok); setNflSynced(true); }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [nflSyncTry]);
   const [search, setSearch] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [pickTeams, setPickTeams] = useState({}); // onboarding team picks, sport -> abbr
@@ -613,7 +630,16 @@ function HomeContent() {
   }, [week, year, sport, tab, selectedDate]);
   const nflSeasons = [liveSeason, liveSeason - 1]; // current + last season only
   // Last season opens on its Super Bowl; the current season on the live week.
-  const pickSeason = (y) => { setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
+  // Choosing the current season means "take me to the live week", so it is not a pick.
+  const pickSeason = (y) => { weekPicked.current = y !== liveSeason; setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
+  const pickWeek = (w) => { weekPicked.current = true; setWeek(w); };
+  // Reload the games on screen (Try again, pull to refresh). If the live week
+  // was never learned, ask for it again first: the games load waits for it, so a
+  // retry opens the live week, or stays on the week the visitor picked.
+  const reloadGames = () => {
+    if (nflSyncFailed) { setNflSynced(false); setNflSyncTry((n) => n + 1); }
+    setRefreshKey((k) => k + 1);
+  };
 
   // A scoreboard load that failed is only reported while the week or day it
   // was for is still the one on screen.
@@ -882,7 +908,7 @@ function HomeContent() {
         const arRes = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.${sport}&select=user_id,game_id,rating,review,away_team,home_team,away_score,home_score,week,season,game_date,created_at,sport&order=created_at.desc&limit=1500`, opts);
         // A failed request is not "nobody has rated": say so instead (see `failed`).
         if (!arRes.ok) throw new Error(`ratings ${arRes.status}`);
-        const allRatings = await sbJson(arRes);
+        const allRatings = (await sbJson(arRes)).filter((r) => r && !isSampleAccount(r.user_id));
         if (cancelled) return;
         // Some old rows were saved without team names. A game is only listed when
         // at least one of its rows can say who played.
@@ -905,7 +931,7 @@ function HomeContent() {
             if (!byUser[r.user_id]) byUser[r.user_id] = { count: 0, sum: 0, reviews: 0 };
             byUser[r.user_id].count++;
             byUser[r.user_id].sum += parseFloat(r.rating);
-            if (r.review) byUser[r.user_id].reviews++;
+            if (r.review && !isTestReview(r.review)) byUser[r.user_id].reviews++;
           });
           // Rank first, then look up names only for the 10 shown — one lookup for
           // every rater made the request too long and it failed (nameless rows).
@@ -946,15 +972,20 @@ function HomeContent() {
           const byGameAll = {};
           allRatings.forEach(r => {
             if (!r.game_id) return;
-            if (!byGameAll[r.game_id]) byGameAll[r.game_id] = { count: 0, sum: 0, vals: [], sample: sampleOf[r.game_id] };
+            if (!byGameAll[r.game_id]) byGameAll[r.game_id] = { count: 0, sum: 0, vals: [], sample: sampleOf[r.game_id], newest: "" };
+            if (String(r.created_at || "") > byGameAll[r.game_id].newest) byGameAll[r.game_id].newest = String(r.created_at);
             byGameAll[r.game_id].count++;
             byGameAll[r.game_id].sum += parseFloat(r.rating);
             byGameAll[r.game_id].vals.push(parseFloat(r.rating));
           });
           const namedGames = Object.entries(byGameAll).filter(([, d]) => named(d.sample));
-          setTopRatedGames(namedGames.map(([gid, d]) => ({
-            game_id: gid, count: d.count, avg: (d.sum / d.count).toFixed(1), sample: d.sample,
-          })).sort((a, b) => parseFloat(b.avg) - parseFloat(a.avg)).slice(0, 5));
+          // One fan's 10 is not a ranking: a game needs three ratings to be in it.
+          // Until three games have that many, list the newest rated games instead.
+          const asItem = ([gid, d]) => ({ game_id: gid, count: d.count, avg: (d.sum / d.count).toFixed(1), sample: d.sample, newest: d.newest });
+          const qualified = namedGames.filter(([, d]) => d.count >= 3);
+          setTopRatedGames(qualified.length >= 3
+            ? qualified.map(asItem).map((x) => ({ ...x, ranked: true })).sort((a, b) => parseFloat(b.avg) - parseFloat(a.avg) || b.count - a.count).slice(0, 5)
+            : namedGames.map(asItem).sort((a, b) => b.newest.localeCompare(a.newest)).slice(0, 5));
 
           // Most Divisive — highest standard deviation among games with 3+ raters
           const stdev = (vals, mean) => Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / vals.length);
@@ -974,7 +1005,7 @@ function HomeContent() {
 
         // Community Lists
         const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`, opts);
-        const allLists = await sbJson(alRes);
+        const allLists = (await sbJson(alRes)).filter((l) => l && !isSampleAccount(l.user_id));
         if (cancelled) return;
         if (allLists && allLists.length > 0) {
           const listIds = allLists.map(l => l.id);
@@ -1015,8 +1046,8 @@ function HomeContent() {
       setRosterProgress(rosterCache[sport] ? 100 : 0);
       try {
         // 1. Community picks from Supabase
-        const res = await sbFetch(`ratings?public=eq.true&sport=eq.${sport}&or=(mvp.not.is.null,letdown.not.is.null)&select=mvp,letdown,rating,game_id&order=created_at.desc&limit=2000`);
-        const rows = await sbJson(res);
+        const res = await sbFetch(`ratings?public=eq.true&sport=eq.${sport}&or=(mvp.not.is.null,letdown.not.is.null)&select=user_id,mvp,letdown,rating,game_id&order=created_at.desc&limit=2000`);
+        const rows = (await sbJson(res)).filter((r) => r && !isSampleAccount(r.user_id));
         if (cancelled) return;
         const picks = {};
         rows.forEach(r => {
@@ -1242,7 +1273,7 @@ function HomeContent() {
         if (allRatings.length > 0) {
           const counts = {};
           allRatings.forEach(r => {
-            if (!UUID.test(r.user_id || "")) return; // rows with no user would become the id "null"
+            if (!UUID.test(r.user_id || "") || isSampleAccount(r.user_id)) return; // rows with no user would become the id "null"
             if (r.user_id !== user.id && !followingIds.includes(r.user_id)) {
               counts[r.user_id] = (counts[r.user_id] || 0) + 1;
             }
@@ -1644,7 +1675,7 @@ function HomeContent() {
         {tab === "games" && (
           <div>
             <PullToRefresh enabled={tab === "games"} onRefresh={async () => {
-              setRefreshKey((k) => k + 1);
+              reloadGames();
               refreshShowcase();
               await new Promise((r) => setTimeout(r, 900));
             }} />
@@ -1659,7 +1690,7 @@ function HomeContent() {
                 </label>
                 <div ref={weekRowRef} className="flex gap-1.5 overflow-x-auto min-w-0">
                   {weeks.map((w) => (
-                    <button key={w} onClick={() => setWeek(w)} data-active={week === w} aria-label={nflWeekLabel(w, true)}
+                    <button key={w} onClick={() => pickWeek(w)} data-active={week === w} aria-label={nflWeekLabel(w, true)}
                       className={`min-w-9 h-9 px-2.5 rounded-full text-xs font-bold shrink-0 transition-all ${week === w ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>{NFL_ROUNDS[w] ? NFL_ROUNDS[w].short : w}</button>
                   ))}
                 </div>
@@ -1775,7 +1806,7 @@ function HomeContent() {
             {!loading && gamesFailed && statusCounts.all === 0 && (
               <div className="text-center py-16" role="status">
                 <div className="text-sm text-zinc-300">Couldn&apos;t load games right now.</div>
-                <button onClick={() => setRefreshKey((k) => k + 1)} className="mt-3 px-5 h-10 rounded-xl bg-zinc-800 border border-zinc-700 text-white text-sm font-bold">Try again</button>
+                <button onClick={reloadGames} className="mt-3 px-5 h-10 rounded-xl bg-zinc-800 border border-zinc-700 text-white text-sm font-bold">Try again</button>
               </div>
             )}
             {!loading && filtered.length === 0 && !(gamesFailed && statusCounts.all === 0) && <div className="text-center py-16"><div className="text-5xl mb-3">🔍</div><div className="text-zinc-400">No games found</div></div>}
@@ -1937,11 +1968,11 @@ function HomeContent() {
             {/* Highest Rated */}
             {topRatedGames.length > 0 && (
               <div className="mb-5">
-                <h3 className="text-base font-bold text-white mb-3">⭐ Highest Rated</h3>
+                <h3 className="text-base font-bold text-white mb-3">{topRatedGames[0].ranked ? "⭐ Highest Rated" : "Recently Rated"}</h3>
                 {topRatedGames.map((g, i) => (
                   <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport, g.sample?.game_date)} className="block">
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-                      <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
+                      {g.ranked && <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>}
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
                         <div className="text-[11px] text-zinc-400">{[whenLabel(g.sample.sport, g.sample.week, g.sample.season, g.sample.game_date), `${g.count} ${g.count === 1 ? "rating" : "ratings"}`].filter(Boolean).join(" · ")}</div>
@@ -2575,7 +2606,7 @@ function HomeContent() {
                     <div className="flex justify-between items-center">
                       <div className="text-sm font-bold text-white">{l.icon} {l.name}</div>
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-zinc-400">{games.length} games</span>
+                        <span className="text-[11px] text-zinc-400">{games.length} {games.length === 1 ? "game" : "games"}</span>
                         <Link href={`/list/${l.id}`} onClick={(e) => e.stopPropagation()} className="text-[11px] text-red-400 hover:text-red-300 font-semibold">Open ↗</Link>
                         <span className="text-zinc-500 text-xs">{selectedListId === l.id ? "▼" : "▶"}</span>
                       </div>
