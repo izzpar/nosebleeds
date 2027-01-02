@@ -1,6 +1,9 @@
 // NFL "week" slots used across the app: 1–18 are regular-season weeks; the
 // playoff rounds follow as 19–22 so they sort, store and recap separately.
-// ESPN numbers postseason weeks 1,2,3,(4 = Pro Bowl),5 under seasontype=3.
+// ESPN numbers postseason weeks under seasontype=3: 1, 2, 3 are the rounds
+// below. The Super Bowl is week 5 in seasons where the Pro Bowl has week 4, and
+// week 4 when it does not (as ESPN currently files it for 2026). The slot
+// queries week 5; the home page falls back to week 4 when week 5 is empty.
 export const NFL_ROUNDS = {
   19: { espn: 1, short: "WC", long: "Wild Card" },
   20: { espn: 2, short: "DIV", long: "Divisional Round" },

@@ -48,7 +48,7 @@ export default function HighlightsCard({ href, title, subtitle }) {
         <div className="px-3 py-2.5 flex items-center justify-between gap-3">
           <span className="min-w-0">
             <span className="block text-sm font-bold text-white truncate">{title}</span>
-            <span className="block text-xs text-zinc-500 truncate">{subtitle}</span>
+            <span className="block text-xs text-zinc-400 truncate">{subtitle}</span>
           </span>
           <a href={found.url} target="_blank" rel="noopener noreferrer" className="shrink-0 text-xs font-semibold text-zinc-400 hover:text-red-400">YouTube ↗</a>
         </div>
@@ -61,7 +61,7 @@ export default function HighlightsCard({ href, title, subtitle }) {
       <div className="w-12 h-9 rounded-lg bg-red-600 flex items-center justify-center text-xl shrink-0" aria-hidden="true">▶</div>
       <div className="min-w-0">
         <div className="text-sm font-bold text-white">{title}</div>
-        <div className="text-xs text-zinc-500 truncate">{subtitle}</div>
+        <div className="text-xs text-zinc-400 truncate">{subtitle}</div>
       </div>
     </a>
   );

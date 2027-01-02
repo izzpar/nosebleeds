@@ -171,3 +171,10 @@ end $$;
 drop trigger if exists predictions_guard on public.predictions;
 create trigger predictions_guard before insert or update on public.predictions
   for each row execute function public.predictions_guard();
+
+-- ⭐ Ratings: one row per person per game. The site looks a row up and then
+-- updates or inserts it; this index makes a double insert (two tabs open, a
+-- retried request) fail instead of leaving two ratings for the same game.
+-- Rows with no user (old imports) are left alone.
+create unique index if not exists ratings_one_per_user_game
+  on public.ratings (user_id, game_id) where user_id is not null;

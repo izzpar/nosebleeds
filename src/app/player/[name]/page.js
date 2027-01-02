@@ -3,6 +3,11 @@ import { useState, useEffect, use } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
+import { onColor, readable } from "@/lib/colors";
+
+// A chip tinted with its own color (color + "22") is a little lighter than the
+// card under it, about zinc-800. Text on it is made readable against that.
+const TINTED_CHIP = "#27272a";
 
 // Shared 1-10 color scale
 function rc(r) {
@@ -215,7 +220,7 @@ export default function PlayerPage({ params }) {
 
         const communityByGame = {};
         pickRows.forEach(r => {
-          if (!communityByGame[r.game_id]) communityByGame[r.game_id] = { ratings: [], mvp: 0, letdown: 0 };
+          if (!communityByGame[r.game_id]) communityByGame[r.game_id] = { sport: r.sport, ratings: [], mvp: 0, letdown: 0 };
           const c = communityByGame[r.game_id];
           if (r.rating != null) c.ratings.push(parseFloat(r.rating));
           if (r.mvp === playerName) c.mvp++;
@@ -240,10 +245,12 @@ export default function PlayerPage({ params }) {
 
         if (!resolved) {
           if (pickRows.length > 0) {
-            const log = Object.keys(communityByGame).map(gid => {
+            // Each game keeps its own sport (not the first pick's), and games from
+            // a sport with no game page are left out of the log.
+            const log = Object.keys(communityByGame).filter(gid => !communityByGame[gid].sport || ALL_SPORTS.includes(communityByGame[gid].sport)).map(gid => {
               const c = communityByGame[gid];
               const avg = c.ratings.length > 0 ? c.ratings.reduce((s, x) => s + x, 0) / c.ratings.length : null;
-              return { eventId: gid, sport: pickSport || "nfl", date: null, oppAbbr: "", atVs: "", statLine: "", gameResult: "", score: "", communityAvg: avg, mvpCount: c.mvp, letdownCount: c.letdown };
+              return { eventId: gid, sport: c.sport || "nfl", date: null, oppAbbr: "", atVs: "", statLine: "", gameResult: "", score: "", communityAvg: avg, mvpCount: c.mvp, letdownCount: c.letdown };
             });
             setGameLog(log);
             setMeta({ id: "", sport: pickSport || "nfl", team: "", position: "", headshot: "" });
@@ -329,11 +336,11 @@ export default function PlayerPage({ params }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center text-zinc-500 gap-3">
+      <div className="min-h-screen flex flex-col items-center justify-center text-zinc-400 gap-3">
         <div className="w-6 h-6 border-2 border-zinc-700 border-t-red-500 rounded-full animate-spin" />
         <div className="text-sm">Loading {playerName}…</div>
         {resolveProgress > 0 && resolveProgress < 100 && (
-          <div className="text-[10px] text-zinc-600">Resolving player…</div>
+          <div className="text-[10px] text-zinc-400">Resolving player…</div>
         )}
       </div>
     );
@@ -374,7 +381,7 @@ export default function PlayerPage({ params }) {
                 {sportEmoji} {meta?.team || "—"}{meta?.position && ` · ${meta.position}`}
               </div>
               {repLabel && (
-                <div className="inline-block mt-1.5 text-[10px] font-extrabold px-2 py-0.5 rounded-full" style={{ background: repColor + "22", color: repColor }}>
+                <div className="inline-block mt-1.5 text-[10px] font-extrabold px-2 py-0.5 rounded-full" style={{ background: repColor + "22", color: readable(repColor, TINTED_CHIP) }}>
                   {repLabel}
                 </div>
               )}
@@ -386,7 +393,7 @@ export default function PlayerPage({ params }) {
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center">
             <div className="text-5xl mb-3">🤷</div>
             <div className="text-base font-bold text-white">Player not found</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Couldn't find {playerName} on a current roster or in any rated game.</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Couldn't find {playerName} on a current roster or in any rated game.</div>
           </div>
         ) : (
           <>
@@ -400,7 +407,7 @@ export default function PlayerPage({ params }) {
                 value={compareName}
                 onChange={(e) => setCompareName(e.target.value)}
                 placeholder="Compare with a player…"
-                className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 placeholder:text-zinc-600"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 placeholder:text-zinc-400"
               />
               <button type="submit" disabled={!compareName.trim()} className="shrink-0 px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-bold disabled:opacity-40">Compare</button>
             </form>
@@ -408,15 +415,15 @@ export default function PlayerPage({ params }) {
             <div className="grid grid-cols-3 gap-2 mb-4">
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
                 <div className="text-2xl font-extrabold text-green-400">{mvpPicks}</div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">MVP Picks</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">MVP Picks</div>
               </div>
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
                 <div className="text-2xl font-extrabold text-red-400">{letdownPicks}</div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">Letdowns</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Letdowns</div>
               </div>
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
                 <div className="text-2xl font-extrabold text-white">{gameLog.length}</div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">Games</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Games</div>
               </div>
             </div>
 
@@ -424,20 +431,20 @@ export default function PlayerPage({ params }) {
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
                 <div className="flex items-baseline justify-between mb-2">
                   <h3 className="text-base font-bold text-white">🌟 Community Sentiment</h3>
-                  <div className="text-3xl font-extrabold" style={{ color: mvpRate >= 50 ? "#22c55e" : "#ef4444" }}>{mvpRate}%</div>
+                  <div className="text-3xl font-extrabold" style={{ color: readable(mvpRate >= 50 ? "#22c55e" : "#ef4444") }}>{mvpRate}%</div>
                 </div>
                 <div className="flex h-3 rounded-full overflow-hidden bg-zinc-950">
                   {mvpPicks > 0 && <div style={{ width: `${(mvpPicks / totalPicks) * 100}%`, backgroundColor: "#22c55e" }} />}
                   {letdownPicks > 0 && <div style={{ width: `${(letdownPicks / totalPicks) * 100}%`, backgroundColor: "#ef4444" }} />}
                 </div>
-                <div className="flex justify-between mt-2 text-[10px] text-zinc-500">
+                <div className="flex justify-between mt-2 text-[10px] text-zinc-400">
                   <span>🌟 {mvpPicks} MVP</span>
                   <span>😤 {letdownPicks} Letdown</span>
                 </div>
                 {avgGameRating && (
                   <div className="mt-3 pt-3 border-t border-zinc-800 flex items-center justify-between">
                     <span className="text-xs text-zinc-400">Avg rating of their rated games</span>
-                    <span className="text-lg font-extrabold" style={{ color: rc(parseFloat(avgGameRating)) }}>{avgGameRating}</span>
+                    <span className="text-lg font-extrabold" style={{ color: readable(rc(parseFloat(avgGameRating))) }}>{avgGameRating}</span>
                   </div>
                 )}
               </div>
@@ -445,17 +452,17 @@ export default function PlayerPage({ params }) {
 
             {totalPicks === 0 && (
               <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3 mb-4 text-center">
-                <div className="text-xs text-zinc-500">No community MVP or Letdown picks yet — full season stats shown below.</div>
+                <div className="text-xs text-zinc-400">No community MVP or Letdown picks yet — full season stats shown below.</div>
               </div>
             )}
 
             <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-base font-bold text-white">📋 Game Log</h3>
-                {seasonName && <span className="text-[10px] text-zinc-600 font-semibold">{seasonName}</span>}
+                {seasonName && <span className="text-[10px] text-zinc-400 font-semibold">{seasonName}</span>}
               </div>
               {gameLog.length === 0 && (
-                <div className="text-xs text-zinc-600 text-center py-3">No games found</div>
+                <div className="text-xs text-zinc-400 text-center py-3">No games found</div>
               )}
               {gameLog.map((g) => {
                 const href = g.sport && g.sport !== "nfl" ? `/game/${g.eventId}?sport=${g.sport}` : `/game/${g.eventId}`;
@@ -467,25 +474,25 @@ export default function PlayerPage({ params }) {
                     <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
                       <div className="w-12 shrink-0 text-center">
                         {g.gameResult && (
-                          <div className="text-sm font-extrabold" style={{ color: g.gameResult === "W" ? "#22c55e" : g.gameResult === "L" ? "#ef4444" : "#a1a1aa" }}>
+                          <div className="text-sm font-extrabold" style={{ color: readable(g.gameResult === "W" ? "#22c55e" : g.gameResult === "L" ? "#ef4444" : "#a1a1aa") }}>
                             {g.gameResult}
                           </div>
                         )}
-                        <div className="text-[9px] text-zinc-600">{dateStr}</div>
+                        <div className="text-[10px] text-zinc-400">{dateStr}</div>
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-bold text-white">
                           {g.atVs === "vs" ? "vs" : g.atVs === "@" ? "@" : ""} {g.oppAbbr || "—"}
-                          {g.score && <span className="text-zinc-500 font-normal ml-1.5">{g.score}</span>}
+                          {g.score && <span className="text-zinc-400 font-normal ml-1.5">{g.score}</span>}
                         </div>
-                        <div className="text-[10px] text-zinc-500 flex items-center gap-1.5 flex-wrap">
+                        <div className="text-[10px] text-zinc-400 flex items-center gap-1.5 flex-wrap">
                           {g.statLine && g.statLine !== "—" && <span className="text-zinc-400">{g.statLine}</span>}
                           {g.mvpCount > 0 && <span className="text-green-400">🌟 ×{g.mvpCount}</span>}
                           {g.letdownCount > 0 && <span className="text-red-400">😤 ×{g.letdownCount}</span>}
                         </div>
                       </div>
                       {g.communityAvg != null && (
-                        <div className="w-10 h-10 flex items-center justify-center text-white font-extrabold rounded-xl text-sm shrink-0" style={{ backgroundColor: rc(g.communityAvg) }}>
+                        <div className="w-10 h-10 flex items-center justify-center font-extrabold rounded-xl text-sm shrink-0" style={{ backgroundColor: rc(g.communityAvg), color: onColor(rc(g.communityAvg)) }}>
                           {g.communityAvg.toFixed(1)}
                         </div>
                       )}
@@ -493,7 +500,7 @@ export default function PlayerPage({ params }) {
                   </Link>
                 );
               })}
-              <div className="text-[10px] text-zinc-600 text-center mt-1">Score badges show community ratings where games have been rated</div>
+              <div className="text-[10px] text-zinc-400 text-center mt-1">Score badges show community ratings where games have been rated</div>
             </div>
           </>
         )}

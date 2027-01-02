@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useMemo, useRef, Suspense } from "react";
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore, useTransition, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Nav from "@/components/Nav";
 import GameCard from "@/components/GameCard";
@@ -14,6 +14,12 @@ import GameAlerts from "@/components/GameAlerts";
 import MyTeamsBar from "@/components/MyTeamsBar";
 import RecapStories from "@/components/RecapStories";
 import GroupsPanel from "@/components/GroupsPanel";
+import CommunityShowcase, { refreshShowcase, useShowcaseEmpty } from "@/components/CommunityShowcase";
+import Logo from "@/components/Logo";
+import { savePendingRating, readPendingRating, draftFromThisTab } from "@/lib/pendingRating";
+import { onColor, readable, avgColor, rankColor } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
+import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const SPORT_PATHS = {
@@ -36,6 +42,12 @@ const SPORTS = [
 ];
 const FAV_SPORTS = SPORTS.filter((s) => s.team); // sports that have favorite-team pickers
 const VALID_SPORTS = SPORTS.map((s) => s.id);
+// The tabs this page can show. Anything else in ?tab= (a mistyped or old link)
+// opens Games instead of a page with no tab at all.
+const HOME_TABS = ["games", "discover", "friends", "diary", "profile", "players"];
+const tabOf = (sp) => (HOME_TABS.includes(sp.get("tab")) ? sp.get("tab") : "games");
+// A real user id. Some old rating rows have none, and "null" must never reach an in.() filter.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // NFL is week/season based; everyone else is fetched by calendar date.
 const isDateSport = (s) => s !== "nfl";
 const sportLabel = (s) => SPORTS.find((x) => x.id === s)?.label || "NFL";
@@ -175,6 +187,52 @@ function rc(r) {
   return "#15803d"; // dark green for 10
 }
 
+// A rating badge: the rating color as the background, and on top of it
+// whichever of near-black or white can be read on that color.
+const badgeStyle = (bg) => ({ backgroundColor: bg, color: onColor(bg) });
+
+// When a rated game was played, for the community and profile lists. Only the
+// NFL has weeks ("Wk 7 · 2026"); every other sport shows the game date, or the
+// season when the row has no date. Returns "" rather than ever printing "Wk ?".
+function whenLabel(sport, week, season, date) {
+  if ((sport || "nfl") === "nfl") {
+    const w = Number(week);
+    return [NFL_WEEKS.includes(w) ? nflWeekLabel(w) : "", season || ""].filter(Boolean).join(" · ");
+  }
+  const dt = date ? new Date(`${String(date).slice(0, 10)}T12:00:00`) : null;
+  if (dt && !isNaN(dt.getTime())) return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return season ? String(season) : "";
+}
+
+// True at Tailwind's lg breakpoint and up. The community showcase has a phone
+// row and a desktop sidebar; only the one that is on screen gets mounted, so
+// the page never carries a hidden second copy. False on the server and until
+// hydration.
+const DESKTOP_QUERY = "(min-width: 64rem)";
+const subscribeDesktop = (onChange) => {
+  const mq = window.matchMedia(DESKTOP_QUERY);
+  if (!mq.addEventListener) { mq.addListener(onChange); return () => mq.removeListener(onChange); } // Safari 13 and older
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+};
+const useIsDesktop = () => useSyncExternalStore(subscribeDesktop, () => window.matchMedia(DESKTOP_QUERY).matches, () => false);
+
+// True when this browser holds no saved sign-in (the key sbFetch looks for).
+// Read straight from storage while rendering, so it is known on the very first
+// render in the browser. False on the server, while hydrating, and when storage
+// is blocked: then the page waits for the session check as before. Also false
+// when a sign-in is arriving in the address (back from Google or an email
+// link): it is not stored yet, so the page waits for the session check.
+let signInArriving = false; // kept for this page load: the address is cleaned once the session is stored
+const noSessionKey = () => {
+  try {
+    if (signInArriving || /(^|[#&])access_token=/.test(window.location.hash)) { signInArriving = true; return false; }
+    return !Object.keys(localStorage).some((k) => k.includes("auth-token"));
+  } catch (e) { return false; }
+};
+const subscribeNothing = () => () => {}; // nothing to listen for: the answer is only needed before sign-in state is known
+const useNoSavedSession = () => useSyncExternalStore(subscribeNothing, noSessionKey, () => false);
+
 function RBars({ dist, onBarClick }) {
   const mx = Math.max(...dist, 1);
   const total = dist.reduce((a, b) => a + b, 0);
@@ -185,6 +243,9 @@ function RBars({ dist, onBarClick }) {
           const fillPct = c > 0 ? Math.max((c / mx) * 100, 8) : 0;
           const pct = total > 0 ? Math.round((c / total) * 100) : 0;
           const clickable = c > 0 && onBarClick;
+          // The first and last bars hang their tooltip from the bar's own edge: centred, it
+          // would reach past the card and (on the last bar) make the whole page wider.
+          const first = i === 0, last = i === dist.length - 1;
           return (
             <div
               key={i}
@@ -192,9 +253,9 @@ function RBars({ dist, onBarClick }) {
               onClick={() => clickable && onBarClick(i + 1)}
             >
               {/* Tooltip - sits OUTSIDE the clipped track */}
-              <div className="absolute -top-10 left-1/2 -translate-x-1/2 opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity bg-zinc-800 border border-zinc-700 text-white text-[11px] font-bold px-2 py-1 rounded-md whitespace-nowrap z-30 shadow-lg">
+              <div className={`absolute -top-10 ${first ? "left-0" : last ? "right-0" : "left-1/2 -translate-x-1/2"} opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity bg-zinc-800 border border-zinc-700 text-white text-[11px] font-bold px-2 py-1 rounded-md whitespace-nowrap z-30 shadow-lg`}>
                 {c} {c === 1 ? "game" : "games"} ({pct}%){clickable && " · click"}
-                <div className="absolute top-full left-1/2 -translate-x-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-zinc-700" />
+                <div className={`absolute top-full ${first ? "left-3" : last ? "right-3" : "left-1/2 -translate-x-1/2"} w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-zinc-700`} />
               </div>
               {/* Track - clipped */}
               <div className={`absolute inset-0 bg-zinc-800/40 rounded overflow-hidden ${clickable ? "hover:ring-2 hover:ring-red-600 transition-all" : ""}`}>
@@ -207,7 +268,7 @@ function RBars({ dist, onBarClick }) {
       <div className="flex gap-1">
         {dist.map((_, i) => (
           <div key={i} className="flex-1 text-center">
-            <span className="text-[11px] text-zinc-500 font-bold">{i + 1}</span>
+            <span className="text-[11px] text-zinc-400 font-bold">{i + 1}</span>
           </div>
         ))}
       </div>
@@ -218,18 +279,33 @@ function RBars({ dist, onBarClick }) {
 function Bdg({ r, size = "md" }) {
   const s = size === "sm" ? "w-7 h-7 text-[11px] rounded-lg" : "w-9 h-9 text-xs rounded-xl";
   return (
-    <div className={`${s} flex items-center justify-center text-white font-bold shrink-0`} style={{ backgroundColor: rc(r) }}>
+    <div className={`${s} flex items-center justify-center font-bold shrink-0`} style={badgeStyle(rc(r))}>
       {r.toFixed(1)}
     </div>
   );
 }
 
 
+// Both scoreboard loaders throw when the request fails (no answer, or an error
+// status), so the Games tab can say it could not load and offer a retry. An
+// empty list always means ESPN answered and there are no games.
 async function fetchNflWeek(year, week) {
   try {
-    const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard?${nflQuery(week)}&dates=${year}`);
-    const d = await r.json();
-    return (d.events || []).map((e) => {
+    const get = async (query) => {
+      const r = await fetch(`${ESPN_BASE}/${SPORT_PATHS.nfl}/scoreboard?${query}&dates=${year}`);
+      if (!r.ok) throw new Error(`scoreboard ${r.status}`);
+      const d = await r.json();
+      return d.events || [];
+    };
+    let events = await get(nflQuery(week));
+    // ESPN files the Super Bowl under postseason week 5 in seasons where the
+    // Pro Bowl has week 4, and under week 4 when it does not (2026). Keep only
+    // the Super Bowl, so the Pro Bowl never lands in this slot.
+    if (week === 22 && events.length === 0) {
+      events = (await get("seasontype=3&week=4")).filter((e) =>
+        /super bowl/i.test(`${e.name} ${(e.competitions?.[0]?.notes || []).map((n) => n.headline).join(" ")}`));
+    }
+    return events.map((e) => {
       const c = e.competitions?.[0];
       if (!c) return null;
       const ts = c.competitors || [];
@@ -245,14 +321,14 @@ async function fetchNflWeek(year, week) {
         net: c.broadcasts?.[0]?.names?.[0] || "", status: st,
         statusDetail: c.status?.type?.shortDetail || c.status?.type?.detail || "",
         isPre: st === "STATUS_SCHEDULED", isFinal: st === "STATUS_FINAL",
-        home: { name: ho.team.displayName, abbr: ho.team.abbreviation, color: "#" + (ho.team.color || "333"), logo: ho.team.logo, record: ho.records?.[0]?.summary || "", score: parseInt(ho.score) || 0 },
-        away: { name: aw.team.displayName, abbr: aw.team.abbreviation, color: "#" + (aw.team.color || "333"), logo: aw.team.logo, record: aw.records?.[0]?.summary || "", score: parseInt(aw.score) || 0 },
+        home: { name: ho.team.displayName, short: ho.team.shortDisplayName, abbr: ho.team.abbreviation, color: "#" + (ho.team.color || "333"), logo: ho.team.logo, record: ho.records?.[0]?.summary || "", score: parseInt(ho.score) || 0 },
+        away: { name: aw.team.displayName, short: aw.team.shortDisplayName, abbr: aw.team.abbreviation, color: "#" + (aw.team.color || "333"), logo: aw.team.logo, record: aw.records?.[0]?.summary || "", score: parseInt(aw.score) || 0 },
         ot: (ho.linescores || []).length > 4,
         diff: Math.abs((parseInt(ho.score) || 0) - (parseInt(aw.score) || 0)),
         total: (parseInt(ho.score) || 0) + (parseInt(aw.score) || 0),
       };
     }).filter(Boolean);
-  } catch (e) { console.error(e); return []; }
+  } catch (e) { console.error(e); throw e; }
 }
 
 // Period count that signals overtime/extras, per date-based sport
@@ -266,6 +342,7 @@ async function fetchSportDate(sport, dateStr) {
     // dateStr is YYYY-MM-DD; ESPN wants YYYYMMDD
     const dateParam = dateStr.replace(/-/g, "");
     const r = await fetch(`${ESPN_BASE}/${sportPath}/scoreboard?dates=${dateParam}`);
+    if (!r.ok) throw new Error(`scoreboard ${r.status}`);
     const d = await r.json();
     const otThreshold = DATE_SPORT_OT[sport] ?? 4;
     return (d.events || []).map((e) => {
@@ -296,23 +373,27 @@ async function fetchSportDate(sport, dateStr) {
         net: c.broadcasts?.[0]?.names?.[0] || "", status: st,
         statusDetail: c.status?.type?.shortDetail || c.status?.type?.detail || "",
         isPre, isFinal,
-        home: { name: ho.team.displayName, abbr: ho.team.abbreviation, color: "#" + (ho.team.color || "333"), logo: ho.team.logo, record: ho.records?.[0]?.summary || "", score: parseInt(ho.score) || 0 },
-        away: { name: aw.team.displayName, abbr: aw.team.abbreviation, color: "#" + (aw.team.color || "333"), logo: aw.team.logo, record: aw.records?.[0]?.summary || "", score: parseInt(aw.score) || 0 },
+        home: { name: ho.team.displayName, short: ho.team.shortDisplayName, abbr: ho.team.abbreviation, color: "#" + (ho.team.color || "333"), logo: ho.team.logo, record: ho.records?.[0]?.summary || "", score: parseInt(ho.score) || 0 },
+        away: { name: aw.team.displayName, short: aw.team.shortDisplayName, abbr: aw.team.abbreviation, color: "#" + (aw.team.color || "333"), logo: aw.team.logo, record: aw.records?.[0]?.summary || "", score: parseInt(aw.score) || 0 },
         ot: (ho.linescores || []).length > otThreshold,
         diff: Math.abs((parseInt(ho.score) || 0) - (parseInt(aw.score) || 0)),
         total: (parseInt(ho.score) || 0) + (parseInt(aw.score) || 0),
       };
     }).filter(Boolean);
-  } catch (e) { console.error(e); return []; }
+  } catch (e) { console.error(e); throw e; }
 }
 
 // Legacy alias - some old code may still call fetchWeek
 const fetchWeek = fetchNflWeek;
 
+// Names one week (NFL) or one day (every other sport) of the Games tab.
+const scopeKeyOf = (sport, year, week, date) => (sport === "nfl" ? `nfl ${year} ${week}` : `${sport} ${date}`);
+
 function HomeContent() {
   const { user, profile, signOut, refreshProfile, loading: authLoading } = useAuth();
   const [games, setGames] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [gamesFailedFor, setGamesFailedFor] = useState(null); // the week or day whose scoreboard request failed (a scopeKeyOf value)
   const [refreshKey, setRefreshKey] = useState(0); // bumped by pull-to-refresh to re-run the games load effect
   const [sport, setSportInternal] = useState("nfl"); // nfl | mlb | nba | nhl | tennis
   // NFL week/season — synced to ESPN's live scoreboard by the effect below.
@@ -325,6 +406,7 @@ function HomeContent() {
   const [liveSeason, setLiveSeason] = useState(year);
   const [liveWeek, setLiveWeek] = useState(1);
   const [nflDoneWeek, setNflDoneWeek] = useState(0); // last fully played week of liveSeason (0 = none yet)
+  const [nflJustPlayed, setNflJustPlayed] = useState(false); // a finished game on the live scoreboard kicked off in the last 6 days
   // Date-based sports (MLB/NBA/NHL) use a date string YYYY-MM-DD instead of week/year
   const [selectedDate, setSelectedDate] = useState(() => {
     const d = new Date();
@@ -374,6 +456,8 @@ function HomeContent() {
         setWeek(lw); setLiveWeek(lw);
         const allFinal = (d?.events || []).length > 0 && d.events.every((e) => e?.status?.type?.completed);
         setNflDoneWeek(d?.season?.type === 2 || d?.season?.type === 3 ? (allFinal ? lw : lw - 1) : d?.season?.type === 1 ? 0 : 22);
+        const lastFinal = Math.max(0, ...(d?.events || []).filter((e) => e?.status?.type?.completed).map((e) => Date.parse(e.date) || 0));
+        setNflJustPlayed(Date.now() - lastFinal < 6 * 86400000);
       } catch (e) { /* keep the guessed defaults */ }
       if (!cancelled) setNflSynced(true);
     })();
@@ -394,9 +478,20 @@ function HomeContent() {
   const [notifUnread, setNotifUnread] = useState(0);
   const [showNotifs, setShowNotifs] = useState(false);
   const router = useRouter();
+  const [joining, startJoin] = useTransition(); // true while the sign-up page is on its way
   const searchParams = useSearchParams();
-  const initialTab = searchParams.get("tab") || "games";
+  const initialTab = tabOf(searchParams);
   const [tab, setTabInternal] = useState(initialTab);
+  // Follow the URL when it changes under us (Back, or a link to another tab).
+  // No tab in the URL means Games, so Back to the bare "/" leaves Discover.
+  // This only reads the URL; setTab below is what writes it.
+  const urlQuery = searchParams.toString();
+  const [seenQuery, setSeenQuery] = useState(urlQuery);
+  if (urlQuery !== seenQuery) {
+    setSeenQuery(urlQuery);
+    const urlTab = tabOf(searchParams);
+    if (urlTab !== tab) setTabInternal(urlTab);
+  }
   const setTab = (newTab) => {
     setTabInternal(newTab);
     const url = new URL(window.location.href);
@@ -438,12 +533,17 @@ function HomeContent() {
   const [divisiveGames, setDivisiveGames] = useState([]);
   const [communityLists, setCommunityLists] = useState([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverError, setDiscoverError] = useState(false); // the last Discover load failed
+  const [discoverRetry, setDiscoverRetry] = useState(0); // bumped by "Try again"
+  const discoverListsFor = useRef(null); // the sport the Discover lists on screen were loaded for
   const [playersList, setPlayersList] = useState([]);
   const [playersLoading, setPlayersLoading] = useState(false);
   const [playerSearch, setPlayerSearch] = useState("");
   const [rosterProgress, setRosterProgress] = useState(0);
   const [following, setFollowing] = useState([]);
   const [friendRatings, setFriendRatings] = useState({}); // gameId -> [{ name, rating }] from people you follow
+  const [communityRatings, setCommunityRatings] = useState({}); // gameId -> { avg, count } from everyone, for the games in view
+  const [communityTick, setCommunityTick] = useState(0); // bumped after a quick-rate so the averages reload
   const [friendsFeed, setFriendsFeed] = useState([]);
   const [friendsLoading, setFriendsLoading] = useState(false);
   const [suggestedUsers, setSuggestedUsers] = useState([]);
@@ -515,35 +615,43 @@ function HomeContent() {
   // Last season opens on its Super Bowl; the current season on the live week.
   const pickSeason = (y) => { setYear(y); setWeek(y === liveSeason ? liveWeek : 22); };
 
+  // A scoreboard load that failed is only reported while the week or day it
+  // was for is still the one on screen.
+  const gamesFailed = gamesFailedFor === scopeKeyOf(sport, year, week, selectedDate);
+
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
-      if (sport === "nfl") {
-        if (!nflSynced) return; // hold until the live-week sync answers (keeps the spinner up)
-        const data = await fetchNflWeek(year, week);
+      try {
+        if (sport === "nfl") {
+          if (!nflSynced) return; // hold until the live-week sync answers (keeps the spinner up)
+          const data = await fetchNflWeek(year, week);
+          if (cancelled) return;
+          setGames((prev) => [...prev.filter((g) => !(g.sport === "nfl" && g.week === week && g.season === year)), ...data]);
+        } else if (sport === "tennis") {
+          const data = await fetchTennisMatches(selectedDate);
+          if (cancelled) return;
+          setGames((prev) => [...prev.filter((g) => !(g.sport === "tennis" && g.gameDate === selectedDate)), ...data]);
+        } else {
+          // MLB / NBA / NHL — calendar-date based
+          const data = await fetchSportDate(sport, selectedDate);
+          if (cancelled) return;
+          setGames((prev) => [...prev.filter((g) => !(g.sport === sport && g.gameDate === selectedDate)), ...data]);
+        }
+        setGamesFailedFor(null);
+      } catch (e) {
+        // The loader has logged it. A failed request is not "no games": any
+        // games already loaded for this week or day stay on screen, and with
+        // none loaded the tab says it could not load.
         if (cancelled) return;
-        setGames((prev) => [...prev.filter((g) => !(g.sport === "nfl" && g.week === week && g.season === year)), ...data]);
-      } else if (sport === "tennis") {
-        const data = await fetchTennisMatches(selectedDate);
-        if (cancelled) return;
-        setGames((prev) => [...prev.filter((g) => !(g.sport === "tennis" && g.gameDate === selectedDate)), ...data]);
-      } else {
-        // MLB / NBA / NHL — calendar-date based
-        const data = await fetchSportDate(sport, selectedDate);
-        if (cancelled) return;
-        setGames((prev) => [...prev.filter((g) => !(g.sport === sport && g.gameDate === selectedDate)), ...data]);
+        setGamesFailedFor(scopeKeyOf(sport, year, week, selectedDate));
       }
       setLoading(false);
     }
     load();
     return () => { cancelled = true; };
   }, [sport, week, year, selectedDate, refreshKey, nflSynced]);
-
-  useEffect(() => {
-    const urlTab = searchParams.get("tab");
-    if (urlTab && urlTab !== tab) setTab(urlTab);
-  }, [searchParams]);
 
   // If user lands on profile tab without being logged in, redirect to /login
   useEffect(() => {
@@ -746,12 +854,49 @@ function HomeContent() {
   useEffect(() => {
     if (tab !== "discover") return;
     let cancelled = false;
+    // Where a load that failed, or never answered, ends up: the message and "Try again".
+    const failed = () => {
+      setDiscoverError(true);
+      // Lists already on screen may stay under the message only when they are
+      // this sport's. Right after a sport switch they are the last sport's.
+      if (discoverListsFor.current !== sport) { setTopRaters([]); setHotGames([]); setTopRatedGames([]); setDivisiveGames([]); }
+    };
+    // A request that never answers would leave "Loading community..." up for
+    // good. After 15 seconds stop waiting, drop the request, and treat the load
+    // as failed. From then on this run counts as cancelled, so nothing it
+    // still has in flight can change the page.
+    const ctl = new AbortController();
+    const giveUp = setTimeout(() => {
+      if (cancelled) return;
+      cancelled = true;
+      ctl.abort();
+      console.error("Discover load: no answer after 15 seconds");
+      failed();
+      setDiscoverLoading(false);
+    }, 15000);
+    const opts = { signal: ctl.signal };
     async function loadDiscover() {
       setDiscoverLoading(true);
+      setDiscoverError(false);
       try {
-        const arRes = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.${sport}&select=user_id,game_id,rating,review,away_team,home_team,away_score,home_score,week,season,created_at,sport&order=created_at.desc&limit=1500`);
+        const arRes = await sbFetch(`ratings?public=eq.true&rating=not.is.null&sport=eq.${sport}&select=user_id,game_id,rating,review,away_team,home_team,away_score,home_score,week,season,game_date,created_at,sport&order=created_at.desc&limit=1500`, opts);
+        // A failed request is not "nobody has rated": say so instead (see `failed`).
+        if (!arRes.ok) throw new Error(`ratings ${arRes.status}`);
         const allRatings = await sbJson(arRes);
         if (cancelled) return;
+        // Some old rows were saved without team names. A game is only listed when
+        // at least one of its rows can say who played.
+        const named = (r) => !!(r && r.away_team && r.home_team);
+        // The row each game is shown from: one that names both teams and, among
+        // those, the highest combined score. Scores only go up, so a row saved
+        // before kickoff (0 to 0) or mid-game never beats one saved after the final.
+        const points = (r) => (parseInt(r.away_score) || 0) + (parseInt(r.home_score) || 0);
+        const sampleOf = {};
+        (allRatings || []).forEach((r) => {
+          if (!r || !r.game_id) return;
+          const cur = sampleOf[r.game_id];
+          if (!cur || (named(r) && (!named(cur) || points(r) > points(cur)))) sampleOf[r.game_id] = r;
+        });
 
         if (allRatings && allRatings.length > 0) {
           // Top Raters by rating count
@@ -764,12 +909,11 @@ function HomeContent() {
           });
           // Rank first, then look up names only for the 10 shown — one lookup for
           // every rater made the request too long and it failed (nameless rows).
-          const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
           const raterIds = Object.keys(byUser).filter((uid) => UUID.test(uid))
             .sort((a, b) => byUser[b].count - byUser[a].count).slice(0, 10);
           let profiles = [];
           if (raterIds.length > 0) {
-            const pRes = await sbFetch(`profiles?user_id=in.(${raterIds.join(",")})&select=user_id,handle,display_name,avatar_url`);
+            const pRes = await sbFetch(`profiles?user_id=in.(${raterIds.join(",")})&select=user_id,handle,display_name,avatar_url`, opts);
             profiles = pRes.ok ? await sbJson(pRes) : [];
           }
           if (cancelled) return;
@@ -789,48 +933,57 @@ function HomeContent() {
           const recent = allRatings.filter(r => r.created_at >= weekAgo);
           const byGameRecent = {};
           recent.forEach(r => {
-            if (!byGameRecent[r.game_id]) byGameRecent[r.game_id] = { count: 0, sum: 0, sample: r };
+            if (!r.game_id) return;
+            if (!byGameRecent[r.game_id]) byGameRecent[r.game_id] = { count: 0, sum: 0, sample: sampleOf[r.game_id] };
             byGameRecent[r.game_id].count++;
             byGameRecent[r.game_id].sum += parseFloat(r.rating);
           });
-          setHotGames(Object.entries(byGameRecent).map(([gid, d]) => ({
+          setHotGames(Object.entries(byGameRecent).filter(([, d]) => named(d.sample)).map(([gid, d]) => ({
             game_id: gid, count: d.count, avg: (d.sum / d.count).toFixed(1), sample: d.sample,
           })).sort((a, b) => b.count - a.count).slice(0, 5));
 
           // Highest Rated Of All Time + Most Divisive (rating spread)
           const byGameAll = {};
           allRatings.forEach(r => {
-            if (!byGameAll[r.game_id]) byGameAll[r.game_id] = { count: 0, sum: 0, vals: [], sample: r };
+            if (!r.game_id) return;
+            if (!byGameAll[r.game_id]) byGameAll[r.game_id] = { count: 0, sum: 0, vals: [], sample: sampleOf[r.game_id] };
             byGameAll[r.game_id].count++;
             byGameAll[r.game_id].sum += parseFloat(r.rating);
             byGameAll[r.game_id].vals.push(parseFloat(r.rating));
           });
-          setTopRatedGames(Object.entries(byGameAll).map(([gid, d]) => ({
+          const namedGames = Object.entries(byGameAll).filter(([, d]) => named(d.sample));
+          setTopRatedGames(namedGames.map(([gid, d]) => ({
             game_id: gid, count: d.count, avg: (d.sum / d.count).toFixed(1), sample: d.sample,
           })).sort((a, b) => parseFloat(b.avg) - parseFloat(a.avg)).slice(0, 5));
 
           // Most Divisive — highest standard deviation among games with 3+ raters
           const stdev = (vals, mean) => Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / vals.length);
-          setDivisiveGames(Object.entries(byGameAll)
+          setDivisiveGames(namedGames
             .filter(([, d]) => d.count >= 3)
             .map(([gid, d]) => { const avg = d.sum / d.count; return { game_id: gid, count: d.count, avg: avg.toFixed(1), spread: stdev(d.vals, avg), sample: d.sample }; })
             .sort((a, b) => b.spread - a.spread)
             .slice(0, 5));
         } else {
+          // Nobody has rated this sport: clear the lists so the last sport's games don't linger
+          setTopRaters([]);
+          setHotGames([]);
+          setTopRatedGames([]);
           setDivisiveGames([]);
         }
+        discoverListsFor.current = sport; // the four lists above now belong to this sport
 
         // Community Lists
-        const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`);
+        const alRes = await sbFetch(`lists?order=created_at.desc&limit=30&select=id,name,icon,user_id,created_at`, opts);
         const allLists = await sbJson(alRes);
         if (cancelled) return;
         if (allLists && allLists.length > 0) {
           const listIds = allLists.map(l => l.id);
-          const lgRes = await sbFetch(`list_games?list_id=in.(${listIds.join(",")})&select=list_id`);
+          const lgRes = await sbFetch(`list_games?list_id=in.(${listIds.join(",")})&select=list_id`, opts);
           const listGameRows = await sbJson(lgRes);
           const userIdsL = [...new Set(allLists.map(l => l.user_id))];
-          const lpRes = await sbFetch(`profiles?user_id=in.(${userIdsL.join(",")})&select=user_id,handle,display_name`);
+          const lpRes = await sbFetch(`profiles?user_id=in.(${userIdsL.join(",")})&select=user_id,handle,display_name`, opts);
           const lProfiles = await sbJson(lpRes);
+          if (cancelled) return;
           const lProfMap = {};
           (lProfiles || []).forEach(p => { lProfMap[p.user_id] = p; });
           const countByList = {};
@@ -841,12 +994,17 @@ function HomeContent() {
             .sort((a, b) => b.gameCount - a.gameCount)
             .slice(0, 10));
         }
-      } catch (e) { console.error("Discover load:", e); }
+      } catch (e) {
+        if (cancelled) return; // left the tab or sport, or gave up above: already dealt with
+        console.error("Discover load:", e);
+        failed();
+      }
+      clearTimeout(giveUp);
       if (!cancelled) setDiscoverLoading(false);
     }
     loadDiscover();
-    return () => { cancelled = true; };
-  }, [tab, sport]);
+    return () => { cancelled = true; clearTimeout(giveUp); };
+  }, [tab, sport, discoverRetry]);
 
   // Load players list — full league roster merged with community MVP/Letdown picks
   useEffect(() => {
@@ -1084,6 +1242,7 @@ function HomeContent() {
         if (allRatings.length > 0) {
           const counts = {};
           allRatings.forEach(r => {
+            if (!UUID.test(r.user_id || "")) return; // rows with no user would become the id "null"
             if (r.user_id !== user.id && !followingIds.includes(r.user_id)) {
               counts[r.user_id] = (counts[r.user_id] || 0) + 1;
             }
@@ -1091,7 +1250,7 @@ function HomeContent() {
           const sugIds = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([uid]) => uid);
           if (sugIds.length > 0) {
             const spRes = await sbFetch(`profiles?user_id=in.(${sugIds.join(",")})&select=user_id,handle,display_name,avatar_url`);
-            const sugProfiles = await sbJson(spRes);
+            const sugProfiles = spRes.ok ? await sbJson(spRes) : [];
             const psug = {};
             sugProfiles.forEach(p => { psug[p.user_id] = p; });
             setSuggestedUsers(sugIds.map(uid => ({ user_id: uid, profile: psug[uid], count: counts[uid] })).filter(s => s.profile));
@@ -1122,7 +1281,7 @@ function HomeContent() {
   };
 
   // Game-detail href that carries sport so the page hits the right ESPN endpoint
-  const gh = (gameId, gameSport) => gameHref(gameId, gameSport || sport);
+  const gh = (gameId, gameSport, date) => gameHref(gameId, gameSport || sport, date);
 
   // Is this game in the currently-selected scope (NFL week/season, or a date)?
   // Sports with favorite-team filters / rosters (NFL/MLB/NBA/NHL). Tennis & World
@@ -1191,42 +1350,124 @@ function HomeContent() {
     })();
     return () => { cancelled = true; };
   }, [user, following, scopeIds]);
+
+  // Everyone's average for the games in view (shown on each card). Public
+  // ratings only, so this works signed out too. Keyed by game id, so results
+  // from the previous week or day are simply never looked up.
+  useEffect(() => {
+    const ids = scopeIds.split(",").filter((id) => /^\d+$/.test(id)).join(",");
+    if (!ids || sport === "tennis") return; // tennis has its own card
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await sbFetch(`ratings?game_id=in.(${ids})&public=eq.true&rating=not.is.null&select=game_id,rating`);
+        if (!res.ok) return; // keep whatever the cards already show
+        const rows = await sbJson(res);
+        if (cancelled) return;
+        const byGame = {};
+        rows.forEach((r) => {
+          const v = parseFloat(r.rating);
+          if (!r.game_id || !(v > 0)) return;
+          const t = byGame[r.game_id] || (byGame[r.game_id] = { sum: 0, count: 0 });
+          t.sum += v; t.count++;
+        });
+        setCommunityRatings(Object.fromEntries(Object.entries(byGame).map(([id, t]) => [id, { avg: Number((t.sum / t.count).toFixed(1)), count: t.count }])));
+      } catch (e) { /* cards just show without a community average */ }
+    })();
+    return () => { cancelled = true; };
+  }, [scopeIds, sport, refreshKey, communityTick]);
   // For diary: show all rated games even if not in current games list
   const diaryEntries = [...logs].sort((a, b) => (b.week || 0) - (a.week || 0));
 
   // Quick-rate from a game card: upsert the rating and update local logs.
+  // Answers true when the rating is stored and false when it is not, so the
+  // card can keep its panel open for another try.
   const quickRate = async (g, rating) => {
-    if (!user) { router.push("/login"); return; }
+    if (!user) { router.push("/login"); return false; }
     const existing = gl(g.id);
+    // A score is only stored once the game is over. A row saved during play
+    // would keep that moment's score for good, so it is left empty and the
+    // server fills the final in later.
+    const finalScore = g.isFinal ? { away_score: g.away.score, home_score: g.home.score } : null;
     const base = {
       game_id: g.id, user_id: user.id, sport: g.sport,
       away_team: g.away.abbr, home_team: g.home.abbr,
-      away_score: g.away.score, home_score: g.home.score,
+      away_score: null, home_score: null, ...finalScore,
       season: g.season, week: g.week,
-      game_date: g.gameDate || null,
+      game_date: g.gameDate || gameDay(g.startISO) || null, // NFL cards go by week and carry no gameDate
       rating,
     };
     try {
-      const rows = await sbJson(await sbFetch(`ratings?game_id=eq.${g.id}&user_id=eq.${user.id}&select=id`));
-      if (rows.length > 0) {
-        await sbFetch(`ratings?id=eq.${rows[0].id}`, { method: "PATCH", body: JSON.stringify({ rating }) });
-      } else {
-        await sbFetch(`ratings`, { method: "POST", body: JSON.stringify(base) });
-      }
-      // Update local logs so the card + diary reflect it immediately
+      const look = await sbFetch(`ratings?game_id=eq.${g.id}&user_id=eq.${user.id}&select=id`);
+      // A failed lookup reads as "no row yet" and would post a second row for the game.
+      if (!look.ok) throw new Error(`rating lookup ${look.status}`);
+      const rows = await sbJson(look);
+      // An existing row may date from before kickoff (hype, rooting), so a
+      // finished game brings its score up to date too.
+      const res = rows.length > 0
+        ? await sbFetch(`ratings?id=eq.${rows[0].id}`, { method: "PATCH", body: JSON.stringify({ rating, ...finalScore }) })
+        : await sbFetch(`ratings`, { method: "POST", body: JSON.stringify(base) });
+      // Nothing was stored: leave the card as it was and say so below.
+      if (!res.ok) throw new Error(`rating save ${res.status}`);
+      // Update local logs so the card + diary reflect it immediately. They
+      // carry the same score as the stored row (0 stands for none, as in loadRatings).
+      const shown = finalScore ? { awayScore: g.away.score, homeScore: g.home.score } : null;
       setLogs((prev) => {
         if (prev.some((l) => l.gameId === g.id)) {
-          return prev.map((l) => l.gameId === g.id ? { ...l, rating } : l);
+          return prev.map((l) => l.gameId === g.id ? { ...l, rating, ...shown } : l);
         }
         return [...prev, {
           gameId: g.id, sport: g.sport, awayTeam: g.away.abbr, homeTeam: g.home.abbr,
-          awayScore: g.away.score, homeScore: g.home.score, favorited: false, pinned: false,
+          awayScore: 0, homeScore: 0, ...shown, favorited: false, pinned: false,
           rating, refRating: 5, entRating: 7, mvp: "", letdown: "", watchHow: "", worthIt: "",
           review: "", week: g.week || 0, season: g.season || 0, gameDate: g.gameDate || "",
           createdAt: new Date().toISOString(),
         }];
       });
-    } catch (e) { console.error("Quick rate:", e); }
+      setCommunityTick((n) => n + 1); // the card's community average now includes this rating
+      refreshShowcase(); // and so does the community sidebar / strip
+      return true;
+    } catch (e) {
+      console.error("Quick rate:", e);
+      window.alert("Couldn't save your rating. Check your connection and try again.");
+      return false;
+    }
+  };
+
+  // Signed-out visitors pick a rating first: keep it in this browser, then ask
+  // them to make an account. The game page saves it once they are signed in.
+  // Held back while the session is still loading, so a signed-in visitor never
+  // sees the guest version of a card.
+  const isGuest = !user && !authLoading;
+  // With no saved sign-in the visitor is a guest for certain, before the
+  // session check answers. Lets the phone strip take its place on the first
+  // paint, instead of pushing the page down a moment later.
+  const noSavedSession = useNoSavedSession();
+  // Returns true when the visitor is on their way to sign up, false when they stay here.
+  const guestRate = (g, rating) => {
+    const waiting = readPendingRating();
+    const same = !!waiting && String(waiting.gameId) === String(g.id) && waiting.sport === g.sport;
+    // Only a draft this tab wrote a moment ago is this visitor's own. One left
+    // by an earlier visit may be someone else's on a shared device, so it is
+    // treated like a draft for another game, even when the game matches.
+    const mine = same && draftFromThisTab(waiting);
+    // A review that is not being carried over cannot be brought back with a tap, so ask first.
+    const review = waiting?.fields?.review;
+    if (!mine && typeof review === "string" && review.trim()
+      && !window.confirm(`You have an unsaved review for ${waiting.label || "another game"}. Replace it with this rating?`)) return false;
+    const held = savePendingRating({
+      gameId: g.id, sport: g.sport, rating, label: `${g.away.abbr} @ ${g.home.abbr}`,
+      // Their own draft for this game: only the number changes, the review and
+      // other answers stay. Saving stamps the draft as this tab's, so answers
+      // from anyone else's draft must never be copied in here.
+      ...(mine && waiting.fields ? { fields: waiting.fields } : {}),
+    });
+    if (!held) {
+      window.alert("This browser is blocking storage for this site, so we can't hold your rating while you sign up.");
+      return false;
+    }
+    router.push("/login?mode=signup");
+    return true;
   };
 
   const reviewCount = logs.filter((l) => l.review).length;
@@ -1262,19 +1503,37 @@ function HomeContent() {
   // "On This Day" — your own ratings logged on this calendar date in past years
   const onThisDay = (() => {
     const now = new Date();
-    const mmdd = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    // created_at is UTC: compare the day and the year on the visitor's own calendar.
     return ratedLogs
-      .filter((l) => l.createdAt && l.createdAt.slice(5, 10) === mmdd && new Date(l.createdAt).getFullYear() < now.getFullYear())
+      .filter((l) => {
+        const d = new Date(l.createdAt);
+        return !isNaN(d) && d.getMonth() === now.getMonth() && d.getDate() === now.getDate() && d.getFullYear() < now.getFullYear();
+      })
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   })();
+
+  // Games and Discover get a second column on desktop (lg and up): the page
+  // and the header widen together and a community sidebar sits on the right.
+  // Every other tab, and every phone, keeps the single max-w-2xl column. So
+  // does a desktop whose sidebar is known to have nothing to show (no ratings
+  // yet, or the request failed): the page goes back to one centred column
+  // instead of sitting beside a blank one.
+  const isDesktop = useIsDesktop();
+  const hasSidebar = tab === "games" || tab === "discover";
+  const showcaseEmpty = useShowcaseEmpty(tab === "discover"); // same `compact` as the sidebar below
+  const wide = hasSidebar && !(isDesktop && showcaseEmpty);
+  const shell = wide ? "max-w-2xl lg:max-w-5xl" : "max-w-2xl";
 
   return (
     <div className="min-h-screen pb-24">
       {/* Header */}
       <div className="sticky top-0 z-50 backdrop-blur-xl border-b border-zinc-800 bg-[#09090b]/90">
-        <div className="max-w-2xl mx-auto px-4 py-3 flex justify-between items-center">
-          <h1 className="text-xl font-extrabold text-white">
-            <span className="text-red-600">🩸</span> The Nosebleeds
+        <div className={`${shell} mx-auto px-4 py-3 flex justify-between items-center`}>
+          {/* The drop is narrower than its 24px box, so pull the box left a touch
+              to line the mark up with the page's left edge. */}
+          <h1 className="flex items-center gap-1 text-xl font-extrabold text-white">
+            <Logo className="w-6 h-6 -ml-1 shrink-0" />
+            <span>The Nosebleeds</span>
           </h1>
           <div className="flex items-center gap-2">
             {/* Notifications bell */}
@@ -1288,7 +1547,8 @@ function HomeContent() {
         </div>
       </div>
 
-      <div className="max-w-2xl mx-auto px-4 pt-3">
+      <div className={`${shell} mx-auto px-4 pt-3 ${wide ? "lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-6 lg:items-start" : ""}`}>
+        <div className="min-w-0">
         {/* Your teams' live / latest / next games, every sport */}
         {tab === "games" && user && profile && (
           <MyTeamsBar favorites={FAV_SPORTS.map((s) => ({ sport: s.id, abbr: profile[favKey(s.id)] })).filter((f) => f.abbr)} />
@@ -1308,10 +1568,19 @@ function HomeContent() {
         {!user && (tab === "games" || tab === "discover") && (
           <div className="rounded-2xl px-4 py-3 mb-3 bg-gradient-to-r from-red-800 via-red-900 to-zinc-950 border border-red-500/30 flex items-center gap-3">
             <div className="flex-1 min-w-0">
-              <h2 className="text-[15px] font-extrabold tracking-tight text-white leading-snug text-balance">Rate every game with your friends</h2>
-              <p className="hidden sm:block text-xs text-red-100/80 mt-0.5">Score games 1–10, settle hot takes, climb the leaderboards.</p>
+              <h2 className="text-[15px] font-extrabold tracking-tight text-white leading-snug text-balance">Every game has a story. Keep yours.</h2>
+              <p className="hidden sm:block text-xs text-red-100/80 mt-0.5">Rate the games you watch, build your sports diary, and see what your friends think.</p>
             </div>
-            <button onClick={() => router.push("/login")} className="shrink-0 bg-white text-red-700 font-extrabold px-4 h-10 rounded-xl text-sm">Join free</button>
+            <button onClick={() => startJoin(() => router.push("/login?mode=signup"))} disabled={joining} aria-busy={joining}
+              className="shrink-0 bg-white text-red-700 font-extrabold px-4 h-10 rounded-xl text-sm transition-opacity disabled:opacity-60">Join free</button>
+          </div>
+        )}
+        {/* What the community is saying, as one slim scrolling row. Phones and
+            tablets only: on desktop the sidebar carries it. Guests only; a
+            browser with no saved sign-in does not wait for the session check. */}
+        {!user && (!authLoading || noSavedSession) && tab === "games" && !isDesktop && (
+          <div className="lg:hidden">
+            <CommunityShowcase variant="strip" />
           </div>
         )}
         {/* Onboarding — pick your teams right here (their games then show first + in the scores bar) */}
@@ -1358,12 +1627,12 @@ function HomeContent() {
                 const yrsAgo = new Date().getFullYear() - new Date(l.createdAt).getFullYear();
                 return (
                   <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} className="flex items-center gap-2.5 p-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 transition-colors">
-                    <span className="w-9 h-9 flex items-center justify-center rounded-lg text-white font-extrabold text-sm shrink-0" style={{ backgroundColor: rc(l.rating) }}>{l.rating}</span>
+                    <span className="w-9 h-9 flex items-center justify-center rounded-lg font-extrabold text-sm shrink-0" style={badgeStyle(rc(l.rating))}>{l.rating}</span>
                     <div className="flex-1 min-w-0">
-                      <div className="text-xs font-bold text-white truncate">{l.awayTeam} {l.awayScore} — {l.homeTeam} {l.homeScore}</div>
-                      <div className="text-[11px] text-zinc-500">{sportEmoji(l.sport)} {yrsAgo} {yrsAgo === 1 ? "year" : "years"} ago today</div>
+                      <div className="text-xs font-bold text-white truncate">{bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || <>{l.awayTeam} {l.awayScore} — {l.homeTeam} {l.homeScore}</>}</div>
+                      <div className="text-[11px] text-zinc-400">{sportEmoji(l.sport)} {yrsAgo} {yrsAgo === 1 ? "year" : "years"} ago today</div>
                     </div>
-                    <span className="text-zinc-600 text-xs shrink-0">→</span>
+                    <span className="text-zinc-500 text-xs shrink-0">→</span>
                   </Link>
                 );
               })}
@@ -1376,6 +1645,7 @@ function HomeContent() {
           <div>
             <PullToRefresh enabled={tab === "games"} onRefresh={async () => {
               setRefreshKey((k) => k + 1);
+              refreshShowcase();
               await new Promise((r) => setTimeout(r, 900));
             }} />
             {sport === "nfl" && (
@@ -1390,7 +1660,7 @@ function HomeContent() {
                 <div ref={weekRowRef} className="flex gap-1.5 overflow-x-auto min-w-0">
                   {weeks.map((w) => (
                     <button key={w} onClick={() => setWeek(w)} data-active={week === w} aria-label={nflWeekLabel(w, true)}
-                      className={`min-w-9 h-9 px-2.5 rounded-full text-xs font-bold shrink-0 transition-all ${week === w ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-500"}`}>{NFL_ROUNDS[w] ? NFL_ROUNDS[w].short : w}</button>
+                      className={`min-w-9 h-9 px-2.5 rounded-full text-xs font-bold shrink-0 transition-all ${week === w ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>{NFL_ROUNDS[w] ? NFL_ROUNDS[w].short : w}</button>
                   ))}
                 </div>
               </div>
@@ -1422,7 +1692,7 @@ function HomeContent() {
                   <div ref={dayRowRef} className="flex gap-1.5 overflow-x-auto min-w-0">
                     {days.map(d => (
                       <button key={d.ds} onClick={() => setSelectedDate(d.ds)} data-active={selectedDate === d.ds}
-                        className={`h-9 px-3 rounded-full text-xs font-bold shrink-0 transition-all ${selectedDate === d.ds ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-500"}`}>
+                        className={`h-9 px-3 rounded-full text-xs font-bold shrink-0 transition-all ${selectedDate === d.ds ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>
                         {d.isToday ? "Today" : d.label}
                       </button>
                     ))}
@@ -1448,7 +1718,7 @@ function HomeContent() {
               ].map(f => (
                 <button key={f.v} onClick={() => setGameStatus(f.v)} aria-pressed={gameStatus === f.v}
                   className={`shrink-0 h-9 px-3 text-xs font-bold rounded-full whitespace-nowrap transition-all ${gameStatus === f.v ? (f.color === "red" ? "bg-red-600 text-white animate-pulse" : "bg-red-600 text-white") : "bg-zinc-900 text-zinc-400 border border-zinc-800"}`}>
-                  {f.l} <span className="opacity-60">{f.count}</span>
+                  {f.l} {f.count}
                 </button>
               ))}
               {hasTeams && (
@@ -1501,7 +1771,14 @@ function HomeContent() {
                 ))}
               </div>
             )}
-            {!loading && filtered.length === 0 && <div className="text-center py-16"><div className="text-5xl mb-3">🔍</div><div className="text-zinc-500">No games found</div></div>}
+            {/* The scoreboard request failed and there is nothing loaded to show: say so and offer a retry. */}
+            {!loading && gamesFailed && statusCounts.all === 0 && (
+              <div className="text-center py-16" role="status">
+                <div className="text-sm text-zinc-300">Couldn&apos;t load games right now.</div>
+                <button onClick={() => setRefreshKey((k) => k + 1)} className="mt-3 px-5 h-10 rounded-xl bg-zinc-800 border border-zinc-700 text-white text-sm font-bold">Try again</button>
+              </div>
+            )}
+            {!loading && filtered.length === 0 && !(gamesFailed && statusCounts.all === 0) && <div className="text-center py-16"><div className="text-5xl mb-3">🔍</div><div className="text-zinc-400">No games found</div></div>}
             <GameAlerts user={user} variant="card" />
             {/* Your week in ratings — stories */}
             {user && (() => {
@@ -1543,7 +1820,9 @@ function HomeContent() {
                 : <GameCard key={g.id} game={g} grouped={grouped} logged={!!(gl(g.id) && gl(g.id).rating > 0)}
                     myRating={user ? (gl(g.id)?.rating > 0 ? gl(g.id).rating : null) : null}
                     friends={friendRatings[g.id]}
-                    onQuickRate={user ? quickRate : null} />;
+                    community={communityRatings[g.id]}
+                    guest={isGuest}
+                    onQuickRate={user ? quickRate : isGuest ? guestRate : null} />;
               // Your favorite team's games go first (in "by time" order)
               const fav = user && profile && hasTeams ? profile[favKey(sport)] : "";
               const mine = fav && sort === "date" ? filtered.filter((g) => g.away?.abbr === fav || g.home?.abbr === fav) : [];
@@ -1571,7 +1850,7 @@ function HomeContent() {
                 <section key={grp.key} aria-label={grp.label}>
                   <h3 className="flex items-baseline justify-between gap-2 px-1 mb-2 mt-1 text-xs font-bold text-zinc-300">
                     <span>{grp.label}</span>
-                    <span className="text-[11px] font-semibold text-zinc-500 shrink-0">{grp.games.length} {grp.games.length === 1 ? "game" : "games"}</span>
+                    <span className="text-[11px] font-semibold text-zinc-400 shrink-0">{grp.games.length} {grp.games.length === 1 ? "game" : "games"}</span>
                   </h3>
                   {grp.games.map((g) => card(g))}
                 </section>
@@ -1584,18 +1863,26 @@ function HomeContent() {
         {tab === "discover" && (
           <div>
             <h2 className="text-xl font-extrabold text-white mb-1">Discover</h2>
-            <p className="text-sm text-zinc-500 mb-4">What the community is rating</p>
+            <p className="text-sm text-zinc-400 mb-4">What the community is rating</p>
 
             {(() => {
               const d = new Date();
               d.setDate(d.getDate() - 1);
               const yday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-              const tuesday = new Date().getDay() === 2;
+              // Only advertise a week's recap while it is current (the last played week
+              // or the one before). An older one would read as stale next to this
+              // week's schedule, so the tile points at the recap archive instead.
+              const recapFresh = !!latestRecap && latestRecap.week >= nflDoneWeek - 1;
+              // "Just dropped" needs a game that finished in the last few days, so the
+              // Super Bowl recap is not announced again every Tuesday of the off season.
+              const justOut = recapFresh && new Date().getDay() === 2 && latestRecap.week === nflDoneWeek && nflJustPlayed;
               const tiles = [
                 { key: "trending", href: "/trending", icon: "📈", label: "Trending", sub: "Most-rated games" },
                 { key: "live", href: "/live", icon: "🔴", label: "Live now", sub: "Games in progress" },
                 hasTeams && { key: "players", onClick: () => setTab("players"), icon: "🧢", label: "Players", sub: "Ratings & MVP picks" },
-                sport === "nfl" && latestRecap && { key: "recap", href: `/recap/${latestRecap.season}/${latestRecap.week}`, icon: "📰", label: `${nflWeekLabel(latestRecap.week, true)} recap`, sub: tuesday ? "Just dropped" : "Best games & MVPs", hot: tuesday },
+                sport === "nfl" && (recapFresh
+                  ? { key: "recap", href: `/recap/${latestRecap.season}/${latestRecap.week}`, icon: "📰", label: `${nflWeekLabel(latestRecap.week, true)} recap`, sub: justOut ? "Just dropped" : "Best games & MVPs", hot: justOut }
+                  : { key: "recap", href: "/recap", icon: "📰", label: "Weekly recaps", sub: "Browse past weeks" }),
                 sport !== "nfl" && hasTeams && { key: "recap", href: `/recap/${sport}/${yday}`, icon: "📰", label: "Yesterday", sub: d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + " recap" },
               ].filter(Boolean);
               return (
@@ -1620,21 +1907,27 @@ function HomeContent() {
               );
             })()}
 
-            {discoverLoading && <div className="text-center py-8 text-zinc-500 text-sm">Loading community...</div>}
+            {discoverLoading && <div className="text-center py-8 text-zinc-400 text-sm">Loading community...</div>}
+            {!discoverLoading && discoverError && (
+              <div className="text-center py-6 mb-3" role="status">
+                <div className="text-sm text-zinc-300">Couldn&apos;t load the community right now.</div>
+                <button onClick={() => setDiscoverRetry((n) => n + 1)} className="mt-3 px-5 h-10 rounded-xl bg-zinc-800 border border-zinc-700 text-white text-sm font-bold">Try again</button>
+              </div>
+            )}
 
             {/* Hot This Week */}
             {hotGames.length > 0 && (
               <div className="mb-5">
                 <h3 className="text-base font-bold text-white mb-3">🔥 Hot This Week</h3>
                 {hotGames.map((g, i) => (
-                  <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport)} className="block">
+                  <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport, g.sample?.game_date)} className="block">
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                       <span className="text-lg font-extrabold w-6 text-center text-red-500">#{i + 1}</span>
-                      <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</div>
-                        <div className="text-[11px] text-zinc-500">Wk {g.sample.week || "?"} · {g.count} {g.count === 1 ? "rater" : "raters"}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
+                        <div className="text-[11px] text-zinc-400">{[whenLabel(g.sample.sport, g.sample.week, g.sample.season, g.sample.game_date), `${g.count} ${g.count === 1 ? "rating" : "ratings"}`].filter(Boolean).join(" · ")}</div>
                       </div>
-                      <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base text-white" style={{ backgroundColor: parseFloat(g.avg) >= 9 ? "#22c55e" : parseFloat(g.avg) >= 7.5 ? "#84cc16" : parseFloat(g.avg) >= 6 ? "#eab308" : parseFloat(g.avg) >= 4 ? "#f97316" : parseFloat(g.avg) >= 2 ? "#ef4444" : "#991b1b" }}>{g.avg}</div>
+                      <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base shrink-0" style={badgeStyle(avgColor(g.avg))}>{g.avg}</div>
                     </div>
                   </Link>
                 ))}
@@ -1646,14 +1939,14 @@ function HomeContent() {
               <div className="mb-5">
                 <h3 className="text-base font-bold text-white mb-3">⭐ Highest Rated</h3>
                 {topRatedGames.map((g, i) => (
-                  <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport)} className="block">
+                  <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport, g.sample?.game_date)} className="block">
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-                      <span className="text-base font-extrabold w-5 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
-                      <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</div>
-                        <div className="text-[11px] text-zinc-500">Wk {g.sample.week || "?"} · {g.count} {g.count === 1 ? "rater" : "raters"}</div>
+                      <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
+                        <div className="text-[11px] text-zinc-400">{[whenLabel(g.sample.sport, g.sample.week, g.sample.season, g.sample.game_date), `${g.count} ${g.count === 1 ? "rating" : "ratings"}`].filter(Boolean).join(" · ")}</div>
                       </div>
-                      <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base text-white" style={{ backgroundColor: parseFloat(g.avg) >= 9 ? "#22c55e" : parseFloat(g.avg) >= 7.5 ? "#84cc16" : parseFloat(g.avg) >= 6 ? "#eab308" : parseFloat(g.avg) >= 4 ? "#f97316" : parseFloat(g.avg) >= 2 ? "#ef4444" : "#991b1b" }}>{g.avg}</div>
+                      <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base shrink-0" style={badgeStyle(avgColor(g.avg))}>{g.avg}</div>
                     </div>
                   </Link>
                 ))}
@@ -1664,18 +1957,18 @@ function HomeContent() {
             {divisiveGames.length > 0 && (
               <div className="mb-5">
                 <h3 className="text-base font-bold text-white mb-1">⚔️ Most Divisive</h3>
-                <p className="text-xs text-zinc-500 mb-3">Games the community can&apos;t agree on</p>
+                <p className="text-xs text-zinc-400 mb-3">Games the community can&apos;t agree on</p>
                 {divisiveGames.map((g, i) => (
-                  <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport)} className="block">
+                  <Link key={g.game_id} href={gh(g.game_id, g.sample?.sport, g.sample?.game_date)} className="block">
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-                      <span className="text-base font-extrabold w-5 text-center" style={{ color: i === 0 ? "#a855f7" : "#52525b" }}>{i + 1}</span>
-                      <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</div>
-                        <div className="text-[11px] text-zinc-500">{g.count} {g.count === 1 ? "rater" : "raters"} · avg {g.avg} · ±{g.spread.toFixed(1)} spread</div>
+                      <span className="text-base font-extrabold w-5 text-center" style={{ color: readable(i === 0 ? "#a855f7" : "#a1a1aa") }}>{i + 1}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(g.sample.away_team, g.sample.away_score, g.sample.home_team, g.sample.home_score, g.sample.sport) || <>{g.sample.away_team} {g.sample.away_score} — {g.sample.home_team} {g.sample.home_score}</>}</div>
+                        <div className="text-[11px] text-zinc-400">{g.count} {g.count === 1 ? "rating" : "ratings"} · avg {g.avg} · ±{g.spread.toFixed(1)} spread</div>
                       </div>
                       <div className="w-11 h-11 flex flex-col items-center justify-center font-bold rounded-xl text-purple-300 bg-purple-500/15 border border-purple-500/30 shrink-0">
                         <span className="text-sm leading-none">±{g.spread.toFixed(1)}</span>
-                        <span className="text-[10px] text-purple-400/70 leading-none mt-0.5">SPLIT</span>
+                        <span className="text-[10px] leading-none mt-0.5">SPLIT</span>
                       </div>
                     </div>
                   </Link>
@@ -1689,22 +1982,22 @@ function HomeContent() {
                 <h3 className="text-base font-bold text-white mb-3">🏆 Top Raters</h3>
                 {topRaters.map((r, i) => (
                   <div key={r.user_id} className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-                    <Link href={r.profile?.handle ? `/u/${r.profile.handle}` : "#"} className="flex items-center gap-3 flex-1">
-                      <span className="text-base font-extrabold w-5 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                    <Link href={r.profile?.handle ? `/u/${r.profile.handle}` : "#"} className="flex items-center gap-3 flex-1 min-w-0">
+                      <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                       {r.profile?.avatar_url ? (
-                        <img src={r.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full" />
+                        <img src={r.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full shrink-0" />
                       ) : (
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-red-600 to-red-900 flex items-center justify-center text-xs font-bold text-white">
+                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-red-600 to-red-900 flex items-center justify-center text-xs font-bold text-white shrink-0">
                           {(r.profile?.display_name || r.profile?.handle || "?")[0]?.toUpperCase()}
                         </div>
                       )}
-                      <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{r.profile?.display_name || (r.profile?.handle ? `@${r.profile.handle}` : "Anonymous")}</div>
-                        <div className="text-[11px] text-zinc-500">{r.count} {r.count === 1 ? "rating" : "ratings"} · avg {r.avg}{r.reviews > 0 && ` · ${r.reviews} reviews`}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{r.profile?.display_name || (r.profile?.handle ? `@${r.profile.handle}` : "Anonymous")}</div>
+                        <div className="text-[11px] text-zinc-400 truncate">{r.count} {r.count === 1 ? "rating" : "ratings"} · avg {r.avg}{r.reviews > 0 && ` · ${r.reviews} ${r.reviews === 1 ? "review" : "reviews"}`}</div>
                       </div>
                     </Link>
                     {user && r.user_id !== user.id && (
-                      <button onClick={() => toggleFollow(r.user_id)} className={`text-xs px-3 py-1.5 rounded-full font-bold whitespace-nowrap ${following.includes(r.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600/10 text-red-400"}`}>
+                      <button onClick={() => toggleFollow(r.user_id)} className={`shrink-0 text-xs px-3 py-1.5 rounded-full font-bold whitespace-nowrap ${following.includes(r.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600/10 text-red-400"}`}>
                         {following.includes(r.user_id) ? "Following" : "+ Follow"}
                       </button>
                     )}
@@ -1720,10 +2013,10 @@ function HomeContent() {
                 {communityLists.map(l => (
                   <Link key={l.id} href={`/list/${l.id}`} className="block">
                     <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
-                      <span className="text-2xl">{l.icon || "📋"}</span>
-                      <div className="flex-1">
-                        <div className="text-sm font-bold text-white">{l.name}</div>
-                        <div className="text-[11px] text-zinc-500">by {l.profile?.display_name || (l.profile?.handle ? `@${l.profile.handle}` : "anon")} · {l.gameCount} {l.gameCount === 1 ? "game" : "games"}</div>
+                      <span className="text-2xl shrink-0">{l.icon || "📋"}</span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{l.name}</div>
+                        <div className="text-[11px] text-zinc-400 truncate">by {l.profile?.display_name || (l.profile?.handle ? `@${l.profile.handle}` : "anon")} · {l.gameCount} {l.gameCount === 1 ? "game" : "games"}</div>
                       </div>
                     </div>
                   </Link>
@@ -1732,11 +2025,11 @@ function HomeContent() {
             )}
 
             {/* Empty state */}
-            {!discoverLoading && hotGames.length === 0 && topRatedGames.length === 0 && topRaters.length === 0 && communityLists.length === 0 && (
+            {!discoverLoading && !discoverError && hotGames.length === 0 && topRatedGames.length === 0 && topRaters.length === 0 && communityLists.length === 0 && (
               <div className="text-center py-12">
                 <div className="text-5xl mb-3">🌱</div>
                 <div className="text-base font-bold text-white">Nothing here yet</div>
-                <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Rate some games and they&apos;ll show up here for everyone to discover</div>
+                <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Rate some games and they&apos;ll show up here for everyone to discover</div>
                 <button onClick={() => setTab("games")} className="mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</button>
               </div>
             )}
@@ -1755,7 +2048,7 @@ function HomeContent() {
             <Link key={p.name} href={`/player/${encodeURIComponent(p.name)}`} className="block">
               <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                 {showRank && (
-                  <span className="text-sm font-extrabold w-5 text-center shrink-0" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                  <span className="text-sm font-extrabold w-5 text-center shrink-0" style={{ color: rankColor(i) }}>{i + 1}</span>
                 )}
                 {p.headshot ? (
                   <img src={p.headshot} alt={p.name} referrerPolicy="no-referrer" className="w-9 h-9 rounded-xl object-cover bg-zinc-800 shrink-0" />
@@ -1766,7 +2059,7 @@ function HomeContent() {
                 )}
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-bold text-white truncate">{p.name}</div>
-                  <div className="text-[11px] text-zinc-500 flex items-center gap-2">
+                  <div className="text-[11px] text-zinc-400 flex items-center gap-2">
                     {(p.team || p.position) && <span>{p.team}{p.team && p.position && " · "}{p.position}</span>}
                     {p.hasPicks && <span className="text-green-400">🌟 {p.mvp}</span>}
                     {p.hasPicks && <span className="text-red-400">😤 {p.letdown}</span>}
@@ -1774,11 +2067,11 @@ function HomeContent() {
                 </div>
                 {p.hasPicks ? (
                   <div className="text-right shrink-0">
-                    <div className="text-sm font-extrabold" style={{ color: p.mvpRate >= 50 ? "#22c55e" : "#ef4444" }}>{p.mvpRate}%</div>
-                    <div className="text-[10px] text-zinc-600 font-bold tracking-wider">MVP RATE</div>
+                    <div className="text-sm font-extrabold" style={{ color: readable(p.mvpRate >= 50 ? "#22c55e" : "#ef4444") }}>{p.mvpRate}%</div>
+                    <div className="text-[10px] text-zinc-400 font-bold tracking-wider">MVP RATE</div>
                   </div>
                 ) : (
-                  <span className="text-zinc-700 text-xs shrink-0">→</span>
+                  <span className="text-zinc-500 text-xs shrink-0">→</span>
                 )}
               </div>
             </Link>
@@ -1788,16 +2081,16 @@ function HomeContent() {
             <div>
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-xl font-extrabold text-white">{sportEmoji(sport)} Players</h2>
-                {!playersLoading && <span className="text-[11px] text-zinc-600 font-semibold">{playersList.length} players</span>}
+                {!playersLoading && <span className="text-[11px] text-zinc-400 font-semibold">{playersList.length} players</span>}
               </div>
-              <p className="text-xs text-zinc-500 mb-3">Search any player in the league, or browse the most-picked below.</p>
+              <p className="text-xs text-zinc-400 mb-3">Search any player in the league, or browse the most-picked below.</p>
 
               {/* Search */}
               <input
                 value={playerSearch}
                 onChange={(e) => setPlayerSearch(e.target.value)}
                 placeholder={`Search all ${sportLabel(sport)} players…`}
-                className="w-full px-3 py-2.5 mb-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 placeholder:text-zinc-600"
+                className="w-full px-3 py-2.5 mb-3 rounded-xl bg-zinc-900 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 placeholder:text-zinc-400"
               />
 
               {/* Loading with progress */}
@@ -1810,7 +2103,7 @@ function HomeContent() {
                       <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
                         <div className="h-full bg-red-600 transition-all" style={{ width: `${rosterProgress}%` }} />
                       </div>
-                      <div className="text-[11px] text-zinc-600 mt-1">{rosterProgress}%</div>
+                      <div className="text-[11px] text-zinc-400 mt-1">{rosterProgress}%</div>
                     </div>
                   )}
                 </div>
@@ -1819,11 +2112,11 @@ function HomeContent() {
               {/* Search results */}
               {!playersLoading && q && (
                 <>
-                  <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2">
+                  <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2">
                     {searchResults.length} {searchResults.length === 1 ? "result" : "results"}
                   </div>
                   {searchResults.length === 0 && (
-                    <div className="text-center py-10 text-zinc-600 text-sm">No players match &quot;{playerSearch}&quot;</div>
+                    <div className="text-center py-10 text-zinc-400 text-sm">No players match &quot;{playerSearch}&quot;</div>
                   )}
                   {searchResults.map((p, i) => renderRow(p, i, false))}
                 </>
@@ -1834,15 +2127,15 @@ function HomeContent() {
                 <>
                   {pickedPlayers.length > 0 ? (
                     <>
-                      <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2">🔥 Most Picked by Community</div>
+                      <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2">🔥 Most Picked by Community</div>
                       {pickedPlayers.map((p, i) => renderRow(p, i, true))}
-                      <div className="text-[11px] text-zinc-600 text-center mt-3">Search above to find any other player in the league</div>
+                      <div className="text-[11px] text-zinc-400 text-center mt-3">Search above to find any other player in the league</div>
                     </>
                   ) : (
                     <div className="text-center py-12">
                       <div className="text-5xl mb-3">🧢</div>
                       <div className="text-base font-bold text-white">No community picks yet</div>
-                      <div className="text-sm text-zinc-500 mt-1">Search for any player above, or pick MVPs when you rate games.</div>
+                      <div className="text-sm text-zinc-400 mt-1">Search for any player above, or pick MVPs when you rate games.</div>
                     </div>
                   )}
                 </>
@@ -1855,7 +2148,7 @@ function HomeContent() {
         {tab === "friends" && (
           <div>
             <h2 className="text-xl font-extrabold text-white mb-1">Friends</h2>
-            <p className="text-sm text-zinc-500 mb-4">See what your crew is watching</p>
+            <p className="text-sm text-zinc-400 mb-4">See what your crew is watching</p>
             <GroupsPanel user={user} />
 
             {!user && (
@@ -1866,7 +2159,7 @@ function HomeContent() {
               </div>
             )}
 
-            {user && friendsLoading && <div className="text-center py-8 text-zinc-500 text-sm">Loading feed...</div>}
+            {user && friendsLoading && <div className="text-center py-8 text-zinc-400 text-sm">Loading feed...</div>}
 
             {user && !friendsLoading && (
               <>
@@ -1893,12 +2186,12 @@ function HomeContent() {
                   <div className="text-center py-12">
                     <div className="text-5xl mb-3">👋</div>
                     <div className="text-base font-bold text-white">No one to follow yet</div>
-                    <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">As more people join, you can follow them to see their ratings here</div>
+                    <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">As more people join, you can follow them to see their ratings here</div>
                   </div>
                 )}
 
                 {friendsFeed.map((r) => (
-                  <Link key={r.id} href={gh(r.game_id, r.sport)} className="block">
+                  <Link key={r.id} href={gh(r.game_id, r.sport, r.game_date)} className="block">
                     <div className="flex gap-3 p-3.5 rounded-2xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                       {r.profile?.avatar_url ? (
                         <img src={r.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full shrink-0" />
@@ -1907,16 +2200,16 @@ function HomeContent() {
                           {(r.profile?.display_name || r.profile?.handle || "?")[0]?.toUpperCase()}
                         </div>
                       )}
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <div className="text-sm text-white">
                           <span className="font-bold">{r.profile?.display_name || `@${r.profile?.handle || "anon"}`}</span>
-                          <span className="text-zinc-500"> rated</span>
+                          <span className="text-zinc-400"> rated</span>
                         </div>
-                        <div className="text-sm font-bold text-white mt-0.5">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
-                        {r.review && <div className="text-xs text-zinc-400 italic mt-1">&quot;{r.review}&quot;</div>}
-                        <div className="text-[11px] text-zinc-600 mt-1">Wk {r.week || "?"} · {new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</div>
+                        <div className="text-sm font-bold text-white mt-0.5">{bareMatchup(r.away_team, r.away_score, r.home_team, r.home_score, r.sport) || <>{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</>}</div>
+                        {r.review && <div className="text-xs text-zinc-400 italic mt-1 min-w-0 [overflow-wrap:anywhere]">&quot;{r.review}&quot;</div>}
+                        <div className="text-[11px] text-zinc-400 mt-1">{[(r.sport || "nfl") === "nfl" ? whenLabel("nfl", r.week) : "", new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })].filter(Boolean).join(" · ")}</div>
                       </div>
-                      <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base text-white shrink-0" style={{ backgroundColor: parseFloat(r.rating) >= 9 ? "#22c55e" : parseFloat(r.rating) >= 7.5 ? "#84cc16" : parseFloat(r.rating) >= 6 ? "#eab308" : parseFloat(r.rating) >= 4 ? "#f97316" : parseFloat(r.rating) >= 2 ? "#ef4444" : "#991b1b" }}>{parseFloat(r.rating).toFixed(1)}</div>
+                      <div className="w-11 h-11 flex items-center justify-center font-bold rounded-xl text-base shrink-0" style={badgeStyle(avgColor(r.rating))}>{parseFloat(r.rating).toFixed(1)}</div>
                     </div>
                   </Link>
                 ))}
@@ -1927,20 +2220,20 @@ function HomeContent() {
                     <h3 className="text-base font-bold text-white mb-3">👀 People to Follow</h3>
                     {suggestedUsers.map((s) => (
                       <div key={s.user_id} className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800">
-                        <Link href={s.profile?.handle ? `/u/${s.profile.handle}` : "#"} className="flex items-center gap-3 flex-1">
+                        <Link href={s.profile?.handle ? `/u/${s.profile.handle}` : "#"} className="flex items-center gap-3 flex-1 min-w-0">
                           {s.profile?.avatar_url ? (
-                            <img src={s.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full" />
+                            <img src={s.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full shrink-0" />
                           ) : (
-                            <div className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold text-white bg-gradient-to-br from-red-600 to-red-900">
+                            <div className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold text-white bg-gradient-to-br from-red-600 to-red-900">
                               {(s.profile?.display_name || s.profile?.handle || "?")[0]?.toUpperCase()}
                             </div>
                           )}
-                          <div className="flex-1">
-                            <div className="text-sm font-bold text-white">{s.profile?.display_name || `@${s.profile?.handle}`}</div>
-                            <div className="text-[11px] text-zinc-500">{s.count} {s.count === 1 ? "rating" : "ratings"}</div>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-bold text-white truncate">{s.profile?.display_name || `@${s.profile?.handle}`}</div>
+                            <div className="text-[11px] text-zinc-400 truncate">{s.count} {s.count === 1 ? "rating" : "ratings"}</div>
                           </div>
                         </Link>
-                        <button onClick={() => toggleFollow(s.user_id)} className={`text-xs px-3 py-1.5 rounded-full font-bold ${following.includes(s.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600 text-white"}`}>
+                        <button onClick={() => toggleFollow(s.user_id)} className={`shrink-0 text-xs px-3 py-1.5 rounded-full font-bold ${following.includes(s.user_id) ? "bg-zinc-700 text-zinc-300" : "bg-red-600 text-white"}`}>
                           {following.includes(s.user_id) ? "Following" : "+ Follow"}
                         </button>
                       </div>
@@ -1959,7 +2252,7 @@ function HomeContent() {
               <h2 className="text-xl font-extrabold text-white">Your Diary</h2>
               <div className="flex gap-0.5 p-0.5 rounded-full bg-zinc-900 border border-zinc-800">
                 {SPORTS.map((s) => (
-                  <button key={s.id} onClick={() => setProfileSport(s.id)} className={`px-2 py-1 rounded-full text-[11px] font-bold transition-all ${profileSport === s.id ? "bg-red-600 text-white" : "text-zinc-500"}`}>{s.emoji}<span className="hidden sm:inline ml-1">{s.label}</span></button>
+                  <button key={s.id} onClick={() => setProfileSport(s.id)} className={`px-2 py-1 rounded-full text-[11px] font-bold transition-all ${profileSport === s.id ? "bg-red-600 text-white" : "text-zinc-400"}`}>{s.emoji}<span className="hidden sm:inline ml-1">{s.label}</span></button>
                 ))}
               </div>
             </div>
@@ -1967,7 +2260,7 @@ function HomeContent() {
               <div className="text-center py-16">
                 <div className="text-5xl mb-3">📓</div>
                 <div className="text-base font-bold text-white">No {sportLabel(profileSport)} games logged yet</div>
-                <div className="text-sm text-zinc-500 mt-1">Rate {sportLabel(profileSport)} games to build your diary</div>
+                <div className="text-sm text-zinc-400 mt-1">Rate {sportLabel(profileSport)} games to build your diary</div>
                 <button onClick={() => { setSport(profileSport); setTab("games"); }} className="mt-4 px-5 py-2 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</button>
               </div>
             )}
@@ -2005,7 +2298,7 @@ function HomeContent() {
                 <div className="rounded-2xl p-4 bg-zinc-900 border border-zinc-800 mb-4">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm font-bold text-white">📅 Activity</h3>
-                    <span className="text-[11px] text-zinc-500">{activeDays} active {activeDays === 1 ? "day" : "days"} · 26 wks</span>
+                    <span className="text-[11px] text-zinc-400">{activeDays} active {activeDays === 1 ? "day" : "days"} · 26 wks</span>
                   </div>
                   <div className="overflow-x-auto pb-1">
                     <div className="flex gap-[3px] min-w-max">
@@ -2020,7 +2313,7 @@ function HomeContent() {
                       ))}
                     </div>
                   </div>
-                  <div className="flex items-center justify-end gap-1.5 mt-2 text-[10px] text-zinc-600">
+                  <div className="flex items-center justify-end gap-1.5 mt-2 text-[10px] text-zinc-400">
                     <span>Low</span>
                     {[2, 4, 6, 8, 10].map((r) => <span key={r} className="w-[10px] h-[10px] rounded-[2px]" style={{ backgroundColor: rc(r) }} />)}
                     <span>High</span>
@@ -2035,24 +2328,24 @@ function HomeContent() {
                 <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} className="block">
                 <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 cursor-pointer hover:-translate-y-0.5 transition-transform">
                   <Bdg r={l.rating} />
-                  <div className="flex-1">
-                    {g ? (
+                  <div className="flex-1 min-w-0">
+                    {g && g.away && g.home ? (/* tennis matches have no home and away: use the stored row */
                       <>
                         <div className="text-sm font-bold text-white">{g.away.abbr} {g.away.score} — {g.home.abbr} {g.home.score}</div>
-                        <div className="text-[11px] text-zinc-600">{isDateSport(l.sport) ? g.shortDate : `Wk ${g.week} · ${g.shortDate}`}</div>
+                        <div className="text-[11px] text-zinc-400">{isDateSport(l.sport) ? g.shortDate : `${nflWeekLabel(g.week)} · ${g.shortDate}`}</div>
                       </>
                     ) : (
                       <>
-                        <div className="text-sm font-bold text-white">{l.awayTeam && l.homeTeam ? `${l.awayTeam} ${l.awayScore} — ${l.homeTeam} ${l.homeScore}` : "Game rated"}</div>
-                        <div className="text-[11px] text-zinc-600">{isDateSport(l.sport) ? (l.season || "") : `${nflWeekLabel(l.week)} · ${l.season || ""}`}</div>
+                        <div className="text-sm font-bold text-white">{l.awayTeam && l.homeTeam ? (bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || `${l.awayTeam} ${l.awayScore} — ${l.homeTeam} ${l.homeScore}`) : "Game rated"}</div>
+                        <div className="text-[11px] text-zinc-400">{whenLabel(l.sport, l.week, l.season, l.gameDate)}</div>
                       </>
                     )}
                     <div className="flex gap-2 mt-1 flex-wrap">
                       {l.mvp && <span className="text-[11px] text-green-400">🌟 {l.mvp}</span>}
-                      {l.watchHow && <span className="text-[11px] text-zinc-500">{l.watchHow}</span>}
+                      {l.watchHow && <span className="text-[11px] text-zinc-400">{l.watchHow}</span>}
                       {l.worthIt && <span className="text-[11px]" style={{ color: l.worthIt === "yes" ? "#22c55e" : l.worthIt === "no" ? "#ef4444" : "#eab308" }}>{l.worthIt === "yes" ? "👍" : l.worthIt === "no" ? "👎" : "😐"}</span>}
                     </div>
-                    {l.review && <div className="text-[11px] text-zinc-400 italic mt-1">&quot;{l.review}&quot;</div>}
+                    {l.review && <div className="text-[11px] text-zinc-400 italic mt-1 min-w-0 [overflow-wrap:anywhere]">&quot;{l.review}&quot;</div>}
                   </div>
                 </div>
                 </Link>
@@ -2068,7 +2361,7 @@ function HomeContent() {
               <div className="text-center py-16">
                 <div className="text-5xl mb-3">👤</div>
                 <div className="text-base font-bold text-white">Sign in to track your games</div>
-                <div className="text-xs text-zinc-500 mt-1">Rate games, build your diary, and earn badges</div>
+                <div className="text-xs text-zinc-400 mt-1">Rate games, build your diary, and earn badges</div>
                 <Link href="/login" className="inline-block mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Sign In →</Link>
               </div>
             )}
@@ -2092,7 +2385,7 @@ function HomeContent() {
                   {profile?.handle ? (
                     <div className="text-sm text-red-400 mt-0.5">@{profile.handle}</div>
                   ) : (
-                    <div className="text-xs text-zinc-500 mt-0.5">{user?.email || ""}</div>
+                    <div className="text-xs text-zinc-400 mt-0.5">{user?.email || ""}</div>
                   )}
                 </div>
                 {/* Team badges */}
@@ -2112,12 +2405,12 @@ function HomeContent() {
                   </div>
                 )}
                 {profile?.created_at && (
-                  <div className="text-[11px] text-zinc-600 text-center mb-3">Joined {new Date(profile.created_at).toLocaleDateString("en-US", { month: "long", year: "numeric" })}</div>
+                  <div className="text-[11px] text-zinc-400 text-center mb-3">Joined {new Date(profile.created_at).toLocaleDateString("en-US", { month: "long", year: "numeric" })}</div>
                 )}
                 {/* Profile sport switcher */}
                 <div className="flex gap-0.5 p-0.5 mb-3 rounded-full bg-zinc-950 border border-zinc-800 mx-auto w-fit">
                   {SPORTS.map((s) => (
-                    <button key={s.id} onClick={() => setProfileSport(s.id)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${profileSport === s.id ? "bg-red-600 text-white" : "text-zinc-500"}`}>{s.emoji}<span className="hidden sm:inline ml-1">{s.label}</span></button>
+                    <button key={s.id} onClick={() => setProfileSport(s.id)} className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-all ${profileSport === s.id ? "bg-red-600 text-white" : "text-zinc-400"}`}>{s.emoji}<span className="hidden sm:inline ml-1">{s.label}</span></button>
                   ))}
                 </div>
                 {/* Stats row */}
@@ -2129,7 +2422,7 @@ function HomeContent() {
                   ].map((s) => (
                     <button key={s.l} onClick={s.action} className="p-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 transition-colors cursor-pointer text-center">
                       <div className="text-2xl font-extrabold text-white">{s.v}</div>
-                      <div className="text-[11px] text-zinc-500 font-bold tracking-widest">{s.l}</div>
+                      <div className="text-[11px] text-zinc-400 font-bold tracking-widest">{s.l}</div>
                     </button>
                   ))}
                 </div>
@@ -2145,8 +2438,8 @@ function HomeContent() {
                   </button>
                 </div>
                 <GameAlerts user={user} />
-                <Link href="/about" className="block w-full mt-2 py-2 rounded-xl bg-zinc-950 text-zinc-500 text-xs font-semibold hover:bg-zinc-800 hover:text-zinc-300 transition-all text-center">ℹ️ How It Works</Link>
-                <button onClick={async () => { await signOut(); router.push("/login"); }} className="w-full mt-2 py-2 rounded-xl bg-zinc-950 text-zinc-500 text-xs font-semibold hover:bg-zinc-800 hover:text-zinc-300 transition-all">Sign Out</button>
+                <Link href="/about" className="block w-full mt-2 py-2 rounded-xl bg-zinc-950 text-zinc-400 text-xs font-semibold hover:bg-zinc-800 hover:text-zinc-300 transition-all text-center">ℹ️ How It Works</Link>
+                <button onClick={async () => { await signOut(); router.push("/login"); }} className="w-full mt-2 py-2 rounded-xl bg-zinc-950 text-zinc-400 text-xs font-semibold hover:bg-zinc-800 hover:text-zinc-300 transition-all">Sign Out</button>
               </div>
             </div>
 
@@ -2164,7 +2457,7 @@ function HomeContent() {
               const statusStyle = (st) => st === "won" ? { bg: "bg-green-500/15", tx: "text-green-400", lbl: "W" }
                 : st === "lost" ? { bg: "bg-red-500/15", tx: "text-red-400", lbl: "L" }
                 : st === "push" ? { bg: "bg-zinc-800", tx: "text-zinc-400", lbl: "P" }
-                : { bg: "bg-zinc-800", tx: "text-zinc-500", lbl: "•" };
+                : { bg: "bg-zinc-800", tx: "text-zinc-400", lbl: "•" };
               return (
                 <div className="rounded-2xl p-4 bg-zinc-900 border border-zinc-800 mb-4">
                   <div className="flex items-center justify-between mb-3">
@@ -2175,15 +2468,15 @@ function HomeContent() {
                   <div className="grid grid-cols-3 gap-2 mb-3">
                     <div className="rounded-xl bg-zinc-950 p-3 text-center">
                       <div className="text-xl font-extrabold text-white">{w}-{l}{pu > 0 && `-${pu}`}</div>
-                      <div className="text-[10px] font-bold text-zinc-500 tracking-wider uppercase">Record</div>
+                      <div className="text-[10px] font-bold text-zinc-400 tracking-wider uppercase">Record</div>
                     </div>
                     <div className="rounded-xl bg-zinc-950 p-3 text-center">
-                      <div className="text-xl font-extrabold" style={{ color: wpct >= 50 ? "#22c55e" : "#ef4444" }}>{wpct}%</div>
-                      <div className="text-[10px] font-bold text-zinc-500 tracking-wider uppercase">Win Rate</div>
+                      <div className="text-xl font-extrabold" style={{ color: readable(wpct >= 50 ? "#22c55e" : "#ef4444") }}>{wpct}%</div>
+                      <div className="text-[10px] font-bold text-zinc-400 tracking-wider uppercase">Win Rate</div>
                     </div>
                     <Link href="/predictions/breakdown" className="rounded-xl bg-zinc-950 p-3 text-center hover:bg-zinc-800 transition-colors">
-                      <div className="text-xl font-extrabold" style={{ color: units > 0 ? "#22c55e" : units < 0 ? "#ef4444" : "#a1a1aa" }}>{uStr}u</div>
-                      <div className="text-[10px] font-bold text-zinc-500 tracking-wider uppercase">Units</div>
+                      <div className="text-xl font-extrabold" style={{ color: readable(units > 0 ? "#22c55e" : units < 0 ? "#ef4444" : "#a1a1aa") }}>{uStr}u</div>
+                      <div className="text-[10px] font-bold text-zinc-400 tracking-wider uppercase">Units</div>
                     </Link>
                   </div>
                   {/* Recent picks */}
@@ -2195,13 +2488,13 @@ function HomeContent() {
                           className="flex items-center gap-2.5 p-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 transition-colors">
                           <span className={`w-5 h-5 rounded-md flex items-center justify-center text-[11px] font-extrabold shrink-0 ${s.bg} ${s.tx}`}>{s.lbl}</span>
                           <span className="text-xs font-semibold text-white flex-1 truncate">{p.pick_label}</span>
-                          <span className="text-[10px] text-zinc-600">{sportEmoji(p.sport)}</span>
+                          <span className="text-[10px] text-zinc-400">{sportEmoji(p.sport)}</span>
                         </Link>
                       );
                     })}
                   </div>
                   {pending.length > 0 && (
-                    <div className="text-[11px] text-zinc-500 text-center mt-2">{pending.length} pick{pending.length === 1 ? "" : "s"} pending</div>
+                    <div className="text-[11px] text-zinc-400 text-center mt-2">{pending.length} pick{pending.length === 1 ? "" : "s"} pending</div>
                   )}
                 </div>
               );
@@ -2211,11 +2504,11 @@ function HomeContent() {
             <div className="rounded-2xl p-4 bg-zinc-900 border border-zinc-800 mb-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-base font-bold text-white">🏅 Reputation</h3>
-                <span className="text-xs font-extrabold px-2.5 py-1 rounded-full" style={{ background: myTier.color + "22", color: myTier.color }}>{myTier.emoji} {myTier.name}</span>
+                <span className="text-xs font-extrabold px-2.5 py-1 rounded-full" style={{ background: myTier.color + "22", color: readable(myTier.color) }}>{myTier.emoji} {myTier.name}</span>
               </div>
               <div className="flex items-end justify-between mb-1">
-                <div className="text-3xl font-extrabold text-white">{myRep.toLocaleString()}<span className="text-sm font-bold text-zinc-500 ml-1">Cred</span></div>
-                {myNextTier && <div className="text-[11px] text-zinc-500 text-right">{(myNextTier.min - myRep).toLocaleString()} to {myNextTier.emoji} {myNextTier.name}</div>}
+                <div className="text-3xl font-extrabold text-white">{myRep.toLocaleString()}<span className="text-sm font-bold text-zinc-400 ml-1">Cred</span></div>
+                {myNextTier && <div className="text-[11px] text-zinc-400 text-right">{(myNextTier.min - myRep).toLocaleString()} to {myNextTier.emoji} {myNextTier.name}</div>}
               </div>
               {/* Progress to next tier */}
               <div className="h-2 rounded-full bg-zinc-950 overflow-hidden mb-3">
@@ -2232,11 +2525,11 @@ function HomeContent() {
                 ].map((s) => (
                   <div key={s.l} className="rounded-lg bg-zinc-950 p-2">
                     <div className="text-base font-extrabold text-white">{s.v}</div>
-                    <div className="text-[10px] font-bold text-zinc-500 tracking-wider uppercase">{s.l}</div>
+                    <div className="text-[10px] font-bold text-zinc-400 tracking-wider uppercase">{s.l}</div>
                   </div>
                 ))}
               </div>
-              <div className="text-[11px] text-zinc-600 mt-2">Earn Cred from rating games, writing reviews, and the likes your comments get.</div>
+              <div className="text-[11px] text-zinc-400 mt-2">Earn Cred from rating games, writing reviews, and the likes your comments get.</div>
             </div>
 
             {/* Pinned */}
@@ -2252,13 +2545,14 @@ function HomeContent() {
                     const homeAbbr = g?.home?.abbr || l?.homeTeam || "?";
                     const awayScore = g?.away?.score ?? l?.awayScore ?? "—";
                     const homeScore = g?.home?.score ?? l?.homeScore ?? "—";
-                    const week = g?.week || l?.week || "?";
+                    const sp = l?.sport || g?.sport || "nfl";
+                    const when = whenLabel(sp, g?.week || l?.week, g?.season || l?.season, g?.gameDate || l?.gameDate);
                     return (
-                      <Link key={id} href={`/game/${id}`} className="block">
+                      <Link key={id} href={gameHref(id, sp, l?.gameDate || g?.gameDate)} className="block">
                         <div className="p-2.5 rounded-lg bg-zinc-950 border-l-2 border-red-600 hover:bg-zinc-900 transition-colors">
-                          <div className="text-xs font-bold text-white">{awayAbbr} {awayScore}—{homeAbbr} {homeScore}</div>
-                          <div className="text-[11px] text-zinc-600">Wk {week}</div>
-                          {l?.rating > 0 && <div className="text-base font-extrabold mt-1" style={{ color: rc(l.rating) }}>{l.rating}</div>}
+                          <div className="text-xs font-bold text-white">{bareMatchup(awayAbbr, awayScore, homeAbbr, homeScore, sp) || <>{awayAbbr} {awayScore}—{homeAbbr} {homeScore}</>}</div>
+                          {when && <div className="text-[11px] text-zinc-400">{when}</div>}
+                          {l?.rating > 0 && <div className="text-base font-extrabold mt-1" style={{ color: readable(rc(l.rating)) }}>{l.rating}</div>}
                         </div>
                       </Link>
                     );
@@ -2273,7 +2567,7 @@ function HomeContent() {
                 <h3 className="text-sm font-bold text-white">📋 Your Lists</h3>
                 <button onClick={() => setShowNewList(true)} className="text-[11px] text-red-400 font-semibold">+ New List</button>
               </div>
-              {lists.length === 0 && <div className="text-[11px] text-zinc-500 text-center py-4">No lists yet. Create one above or while rating a game.</div>}
+              {lists.length === 0 && <div className="text-[11px] text-zinc-400 text-center py-4">No lists yet. Create one above or while rating a game.</div>}
               {lists.map((l) => {
                 const games = listGames[l.id] || [];
                 return (
@@ -2281,32 +2575,36 @@ function HomeContent() {
                     <div className="flex justify-between items-center">
                       <div className="text-sm font-bold text-white">{l.icon} {l.name}</div>
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-zinc-600">{games.length} games</span>
+                        <span className="text-[11px] text-zinc-400">{games.length} games</span>
                         <Link href={`/list/${l.id}`} onClick={(e) => e.stopPropagation()} className="text-[11px] text-red-400 hover:text-red-300 font-semibold">Open ↗</Link>
-                        <span className="text-zinc-600 text-xs">{selectedListId === l.id ? "▼" : "▶"}</span>
+                        <span className="text-zinc-500 text-xs">{selectedListId === l.id ? "▼" : "▶"}</span>
                       </div>
                     </div>
                     {selectedListId === l.id && (
                       <div className="mt-2 pt-2 border-t border-zinc-800">
-                        {games.length === 0 && <div className="text-[11px] text-zinc-500 py-2">No games in this list yet.</div>}
-                        {games.map((gm) => (
-                          <Link key={gm.id} href={`/game/${gm.game_id}`} className="block">
-                            <div className="flex items-center justify-between p-2 rounded-lg hover:bg-zinc-800 transition-colors">
-                              <div>
-                                <div className="text-xs font-bold text-white">{gm.away_team} {gm.away_score} — {gm.home_team} {gm.home_score}</div>
-                                <div className="text-[11px] text-zinc-600">{nflWeekLabel(gm.week)} · {gm.season}</div>
-                              </div>
-                              <button onClick={async (e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                try {
-                                  await sbFetch(`list_games?id=eq.${gm.id}`, { method: "DELETE" });
-                                  setListGames(prev => ({ ...prev, [l.id]: (prev[l.id] || []).filter(x => x.id !== gm.id) }));
-                                } catch (err) { console.error(err); }
-                              }} className="text-[11px] text-zinc-600 hover:text-red-400">remove</button>
-                            </div>
-                          </Link>
-                        ))}
+                        {games.length === 0 && <div className="text-[11px] text-zinc-400 py-2">No games in this list yet.</div>}
+                        {games.map((gm) => {
+                          const mine = gl(gm.game_id); // list rows carry no sport; your own rating of the game does
+                          const when = whenLabel(mine?.sport, gm.week, gm.season, mine?.gameDate);
+                          return (
+                          <div key={gm.id} className="flex items-center justify-between rounded-lg hover:bg-zinc-800 transition-colors">
+                            <Link href={gameHref(gm.game_id, mine?.sport, mine?.gameDate)} className="flex-1 min-w-0 p-2">
+                              <div className="text-xs font-bold text-white">{bareMatchup(gm.away_team, gm.away_score, gm.home_team, gm.home_score, mine?.sport) || <>{gm.away_team} {gm.away_score} — {gm.home_team} {gm.home_score}</>}</div>
+                              {when && <div className="text-[11px] text-zinc-400">{when}</div>}
+                            </Link>
+                            <button onClick={async (e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              try {
+                                const res = await sbFetch(`list_games?id=eq.${gm.id}`, { method: "DELETE" });
+                                // Still in the list on the server: keep the row here too.
+                                if (!res.ok) throw new Error(`list remove ${res.status}`);
+                                setListGames(prev => ({ ...prev, [l.id]: (prev[l.id] || []).filter(x => x.id !== gm.id) }));
+                              } catch (err) { console.error(err); window.alert("Couldn't remove it. Try again."); }
+                            }} className="shrink-0 p-2 text-[11px] text-zinc-400 hover:text-red-400">remove</button>
+                          </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2320,13 +2618,15 @@ function HomeContent() {
               <div className="grid grid-cols-2 gap-2">
                 {BADGES.map((b) => {
                   const e = earned.includes(b);
+                  // Not earned yet: the tile and its icon fade back, but the name and
+                  // how to earn it stay readable.
                   return (
-                    <div key={b.id} className={`p-2.5 rounded-lg bg-zinc-950 ${e ? "border border-red-600/30" : "opacity-30"}`}>
+                    <div key={b.id} className={`p-2.5 rounded-lg ${e ? "bg-zinc-950 border border-red-600/30" : "bg-zinc-950/30"}`}>
                       <div className="flex items-center gap-2">
-                        <span className="text-lg">{b.i}</span>
+                        <span aria-hidden="true" className={`text-lg ${e ? "" : "grayscale opacity-40"}`}>{b.i}</span>
                         <div>
-                          <div className="text-[11px] font-bold text-white">{b.n}</div>
-                          <div className="text-[11px] text-zinc-500">{b.d}</div>
+                          <div className={`text-[11px] font-bold ${e ? "text-white" : "text-zinc-400"}`}>{b.n}{!e && <span className="sr-only"> (not earned yet)</span>}</div>
+                          <div className="text-[11px] text-zinc-400">{b.d}</div>
                         </div>
                       </div>
                     </div>
@@ -2352,7 +2652,7 @@ function HomeContent() {
                   <div className="absolute -top-5 -right-5 text-8xl opacity-5">{sportEmoji(profileSport)}</div>
                   <div className="flex items-center justify-between mb-3">
                     <div>
-                      <div className="text-[11px] font-bold opacity-80 tracking-widest uppercase">{sportEmoji(profileSport)} {sportLabel(profileSport)} Wrapped</div>
+                      <div className="text-[11px] font-bold tracking-widest uppercase">{sportEmoji(profileSport)} {sportLabel(profileSport)} Wrapped</div>
                       <div className="text-lg font-extrabold mt-0.5">Your {label} {wrappedSeason === "all" ? "Recap" : "Season"}</div>
                     </div>
                   </div>
@@ -2374,7 +2674,7 @@ function HomeContent() {
                     ].map((s, i) => (
                       <div key={i} className="bg-white/10 rounded-lg p-2">
                         <div className="text-xl font-extrabold">{s.v}</div>
-                        <div className="text-[11px] opacity-80">{s.l}</div>
+                        <div className="text-[11px]">{s.l}</div>
                       </div>
                     ))}
                   </div>
@@ -2383,14 +2683,14 @@ function HomeContent() {
                     <div className="mt-2 space-y-1.5">
                       {best && (
                         <Link href={gameHref(best.gameId, best.sport, best.gameDate)} className="flex items-center gap-2 bg-white/10 rounded-lg p-2 hover:bg-white/15 transition-colors">
-                          <span className="text-[10px] font-bold opacity-70 uppercase tracking-wider w-16 shrink-0">Top game</span>
-                          <span className="text-xs font-bold flex-1 truncate">{best.awayTeam} {best.awayScore}–{best.homeTeam} {best.homeScore}</span>
+                          <span className="text-[10px] font-bold uppercase tracking-wider w-16 shrink-0">Top game</span>
+                          <span className="text-xs font-bold flex-1 truncate">{bareMatchup(best.awayTeam, best.awayScore, best.homeTeam, best.homeScore, best.sport) || <>{best.awayTeam} {best.awayScore}–{best.homeTeam} {best.homeScore}</>}</span>
                           <span className="text-sm font-extrabold shrink-0">{best.rating}</span>
                         </Link>
                       )}
                       {topMvp && (
                         <Link href={`/player/${encodeURIComponent(topMvp[0])}`} className="flex items-center gap-2 bg-white/10 rounded-lg p-2 hover:bg-white/15 transition-colors">
-                          <span className="text-[10px] font-bold opacity-70 uppercase tracking-wider w-16 shrink-0">Your MVP</span>
+                          <span className="text-[10px] font-bold uppercase tracking-wider w-16 shrink-0">Your MVP</span>
                           <span className="text-xs font-bold flex-1 truncate">🌟 {topMvp[0]}</span>
                           <span className="text-[11px] opacity-80 shrink-0">×{topMvp[1]}</span>
                         </Link>
@@ -2467,7 +2767,7 @@ function HomeContent() {
                         {mehCount > 0 && <div style={{ width: `${(mehCount / withWorth.length) * 100}%`, backgroundColor: "#eab308" }} />}
                         {noCount > 0 && <div style={{ width: `${(noCount / withWorth.length) * 100}%`, backgroundColor: "#ef4444" }} />}
                       </div>
-                      <div className="flex justify-between mt-1 text-[11px] text-zinc-500">
+                      <div className="flex justify-between mt-1 text-[11px] text-zinc-400">
                         <span>👍 {yesCount}</span>
                         <span>😐 {mehCount}</span>
                         <span>👎 {noCount}</span>
@@ -2483,7 +2783,7 @@ function HomeContent() {
                         {bestTeams.map(t => (
                           <div key={t.team} className="flex justify-between items-center mb-1">
                             <span className="text-sm font-bold text-white">{t.team}</span>
-                            <span className="text-sm font-bold" style={{ color: rc(parseFloat(t.avg)) }}>{t.avg}</span>
+                            <span className="text-sm font-bold" style={{ color: readable(rc(parseFloat(t.avg))) }}>{t.avg}</span>
                           </div>
                         ))}
                       </div>
@@ -2492,7 +2792,7 @@ function HomeContent() {
                         {worstTeams.map(t => (
                           <div key={t.team} className="flex justify-between items-center mb-1">
                             <span className="text-sm font-bold text-white">{t.team}</span>
-                            <span className="text-sm font-bold" style={{ color: rc(parseFloat(t.avg)) }}>{t.avg}</span>
+                            <span className="text-sm font-bold" style={{ color: readable(rc(parseFloat(t.avg))) }}>{t.avg}</span>
                           </div>
                         ))}
                       </div>
@@ -2502,7 +2802,7 @@ function HomeContent() {
                   {/* Where you watch */}
                   {topWatch.length > 0 && (
                     <div className="mb-4 p-3 rounded-xl bg-zinc-950">
-                      <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2">How You Watch</div>
+                      <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2">How You Watch</div>
                       {topWatch.map(([w, count]) => (
                         <div key={w} className="flex justify-between items-center mb-1">
                           <span className="text-sm text-white">{w}</span>
@@ -2515,11 +2815,11 @@ function HomeContent() {
                   {/* By season */}
                   {seasonRows.length > 1 && (
                     <div className="mb-4 p-3 rounded-xl bg-zinc-950">
-                      <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2">By Season</div>
+                      <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2">By Season</div>
                       {seasonRows.map(r => (
                         <div key={r.season} className="flex justify-between items-center mb-1">
-                          <span className="text-sm text-white">{r.season} <span className="text-zinc-600 text-xs">({r.count})</span></span>
-                          <span className="text-sm font-bold" style={{ color: rc(parseFloat(r.avg)) }}>{r.avg}</span>
+                          <span className="text-sm text-white">{r.season} <span className="text-zinc-400 text-xs">({r.count})</span></span>
+                          <span className="text-sm font-bold" style={{ color: readable(rc(parseFloat(r.avg))) }}>{r.avg}</span>
                         </div>
                       ))}
                     </div>
@@ -2528,13 +2828,13 @@ function HomeContent() {
                   {/* Your top rated */}
                   {topRated.length > 0 && (
                     <div className="p-3 rounded-xl bg-zinc-950">
-                      <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2">⭐ Your Top Rated</div>
+                      <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2">⭐ Your Top Rated</div>
                       {topRated.map((l, i) => (
-                        <Link key={l.gameId} href={`/game/${l.gameId}`} className="flex items-center gap-2 py-1.5 hover:bg-zinc-900 rounded-lg px-1.5 -mx-1.5 transition-colors">
-                          <span className="text-xs font-extrabold w-4" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
-                          <div className="flex-1 text-xs font-bold text-white">{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</div>
-                          <span className="text-xs text-zinc-500">Wk {l.week || "?"}</span>
-                          <span className="text-sm font-extrabold" style={{ color: rc(l.rating) }}>{l.rating}</span>
+                        <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} className="flex items-center gap-2 py-1.5 hover:bg-zinc-900 rounded-lg px-1.5 -mx-1.5 transition-colors">
+                          <span className="text-xs font-extrabold w-4" style={{ color: rankColor(i) }}>{i + 1}</span>
+                          <div className="flex-1 text-xs font-bold text-white">{bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || <>{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</>}</div>
+                          <span className="text-xs text-zinc-400 shrink-0">{whenLabel(l.sport, l.week, null, l.gameDate)}</span>
+                          <span className="text-sm font-extrabold" style={{ color: readable(rc(l.rating)) }}>{l.rating}</span>
                         </Link>
                       ))}
                     </div>
@@ -2559,6 +2859,18 @@ function HomeContent() {
             </>}
           </div>
         )}
+        </div>
+        {/* Desktop sidebar: what the community is rating and arguing about.
+            Sticks under the header and scrolls on its own if it is taller than
+            the window (the bottom nav covers the last 52px of the page). Its
+            column is reserved while it loads, so the games never jump sideways
+            when it fills in. With nothing to show it is hidden and the page is
+            one column (see `wide`); it stays mounted so it can still load later. */}
+        {hasSidebar && (
+          <aside className="hidden lg:block lg:empty:hidden lg:sticky lg:top-16 lg:max-h-[calc(100dvh_-_9rem)] lg:overflow-y-auto">
+            {isDesktop && <CommunityShowcase variant="sidebar" compact={tab === "discover"} />}
+          </aside>
+        )}
       </div>
 
       {/* Bar drilldown modal */}
@@ -2567,24 +2879,24 @@ function HomeContent() {
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-3xl border border-zinc-800 max-h-[90vh] overflow-y-auto">
             <div className="sticky top-0 z-10 bg-zinc-950 px-5 pt-4 pb-3 border-b border-zinc-800 flex items-center justify-between">
               <div>
-                <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase">Games You Rated</div>
+                <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase">Games You Rated</div>
                 <div className="flex items-center gap-2 mt-0.5">
                   <span className="text-lg font-bold text-white">{barDrilldown.games.length} {barDrilldown.games.length === 1 ? "game" : "games"} at</span>
-                  <span className="text-xl font-extrabold px-2 py-0.5 rounded-lg text-white" style={{ backgroundColor: rc(barDrilldown.rating) }}>{barDrilldown.rating}</span>
+                  <span className="text-xl font-extrabold px-2 py-0.5 rounded-lg" style={badgeStyle(rc(barDrilldown.rating))}>{barDrilldown.rating}</span>
                 </div>
               </div>
               <button onClick={() => setBarDrilldown(null)} className="w-8 h-8 rounded-full bg-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center text-lg font-bold">×</button>
             </div>
             <div className="p-5">
               {barDrilldown.games.map(l => (
-                <Link key={l.gameId} href={`/game/${l.gameId}`} onClick={() => setBarDrilldown(null)} className="block">
+                <Link key={l.gameId} href={gameHref(l.gameId, l.sport, l.gameDate)} onClick={() => setBarDrilldown(null)} className="block">
                   <div className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                     <div className="flex-1">
-                      <div className="text-sm font-bold text-white">{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</div>
-                      <div className="text-[11px] text-zinc-500">{nflWeekLabel(l.week)} · {l.season || "?"}</div>
+                      <div className="text-sm font-bold text-white">{bareMatchup(l.awayTeam, l.awayScore, l.homeTeam, l.homeScore, l.sport) || <>{l.awayTeam} {l.awayScore}—{l.homeTeam} {l.homeScore}</>}</div>
+                      <div className="text-[11px] text-zinc-400">{whenLabel(l.sport, l.week, l.season, l.gameDate)}</div>
                       {l.review && <div className="text-xs text-zinc-400 italic mt-1 line-clamp-2">&quot;{l.review}&quot;</div>}
                     </div>
-                    <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(l.rating) }}>{l.rating}</div>
+                    <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={badgeStyle(rc(l.rating))}>{l.rating}</div>
                   </div>
                 </Link>
               ))}
@@ -2642,7 +2954,7 @@ function HomeContent() {
                 `}</style>
                 <div
                   className={`mb-4 px-3 py-2.5 rounded-lg text-sm font-bold text-center flex items-center justify-center gap-2 ${
-                    handleError.startsWith("✓") ? "bg-green-600/90 text-white" :
+                    handleError.startsWith("✓") ? "bg-green-700/95 text-white" :
                     handleError === "Saving..." ? "bg-zinc-800 text-zinc-200" :
                     "bg-red-600/90 text-white"
                   }`}
@@ -2672,7 +2984,7 @@ function HomeContent() {
                 )}
               </div>
               <div className="flex-1">
-                <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">Profile Photo</label>
+                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Profile Photo</label>
                 <div className="flex gap-2 mt-1.5">
                   <label className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold cursor-pointer hover:bg-red-700 transition-colors">
                     📷 Upload
@@ -2685,31 +2997,31 @@ function HomeContent() {
                     </button>
                   )}
                 </div>
-                <div className="text-[11px] text-zinc-600 mt-1">JPG, PNG, or WEBP · max 5MB</div>
+                <div className="text-[11px] text-zinc-400 mt-1">JPG, PNG, or WEBP · max 5MB</div>
               </div>
             </div>
 
             <div className="mb-3">
-              <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">Handle</label>
+              <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Handle</label>
               <div className="flex items-center mt-1 rounded-xl bg-zinc-900 border border-zinc-800 px-3">
-                <span className="text-zinc-500 text-sm">@</span>
+                <span className="text-zinc-400 text-sm">@</span>
                 <input value={editHandle} onChange={(e) => { setEditHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "")); setHandleError(""); }}
                   className="flex-1 py-2.5 bg-transparent text-white text-sm outline-none" />
               </div>
-              <div className="text-xs text-zinc-600 mt-1">3-20 chars, letters/numbers/underscores only</div>
+              <div className="text-xs text-zinc-400 mt-1">3-20 chars, letters/numbers/underscores only</div>
             </div>
 
             <div className="mb-3">
-              <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">Display Name</label>
+              <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Display Name</label>
               <input value={editDisplayName} onChange={(e) => setEditDisplayName(e.target.value)}
                 className="w-full mt-1 px-3 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-white text-sm outline-none focus:border-red-600" />
             </div>
 
             <div className="mb-4">
-              <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">Bio</label>
+              <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Bio</label>
               <textarea value={editBio} onChange={(e) => setEditBio(e.target.value.slice(0, 160))} rows={3} placeholder="Tell people about yourself..."
                 className="w-full mt-1 px-3 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-white text-sm outline-none focus:border-red-600 resize-none" />
-              <div className="text-xs text-zinc-600 mt-1">{editBio.length}/160</div>
+              <div className="text-xs text-zinc-400 mt-1">{editBio.length}/160</div>
             </div>
 
             {FAV_SPORTS.map((s) => {
@@ -2718,19 +3030,19 @@ function HomeContent() {
               return (
                 <div key={s.id} className="mb-4">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">{s.emoji} Favorite {s.label} Team</label>
+                    <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">{s.emoji} Favorite {s.label} Team</label>
                     <span className="text-xs font-bold text-red-400">{sel ? teamName(s.id, sel) : "Not set"}</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto p-2 mt-1 rounded-xl bg-zinc-900 border border-zinc-800">
-                    <button onClick={() => pick("")} className={`px-2.5 py-1 rounded-full text-xs font-bold border ${sel === "" ? "bg-zinc-700 text-white border-zinc-600" : "bg-zinc-950 text-zinc-500 border-transparent"}`}>None</button>
+                    <button onClick={() => pick("")} className={`px-2.5 py-1 rounded-full text-xs font-bold border ${sel === "" ? "bg-zinc-700 text-white border-zinc-600" : "bg-zinc-950 text-zinc-400 border-transparent"}`}>None</button>
                     {(TEAMS_BY_SPORT[s.id] || []).map((t) => (
-                      <button key={t} onClick={() => pick(t)} className={`px-2.5 py-1 rounded-full text-xs font-bold border ${sel === t ? "bg-red-600 text-white border-red-600" : "bg-zinc-950 text-zinc-500 border-transparent"}`}>{t}</button>
+                      <button key={t} onClick={() => pick(t)} className={`px-2.5 py-1 rounded-full text-xs font-bold border ${sel === t ? "bg-red-600 text-white border-red-600" : "bg-zinc-950 text-zinc-400 border-transparent"}`}>{t}</button>
                     ))}
                   </div>
                 </div>
               );
             })}
-            <div className="text-[11px] text-zinc-600 mb-4 -mt-2">Used for fandom filters on each sport&apos;s games.</div>
+            <div className="text-[11px] text-zinc-400 mb-4 -mt-2">Used for fandom filters on each sport&apos;s games.</div>
 
             <div className="flex gap-2">
               <button onClick={() => setShowEditProfile(false)} className="flex-1 py-2.5 rounded-xl bg-zinc-800 text-zinc-400 font-semibold text-sm">Cancel</button>
@@ -2830,13 +3142,13 @@ function HomeContent() {
                 </button>
               )}
               {notifPerm === "denied" && (
-                <div className="mb-3 text-[11px] text-zinc-600 text-center">Browser alerts are blocked — enable them in your browser&apos;s site settings.</div>
+                <div className="mb-3 text-[11px] text-zinc-400 text-center">Browser alerts are blocked — enable them in your browser&apos;s site settings.</div>
               )}
               {notifs.length === 0 ? (
                 <div className="text-center py-10">
                   <div className="text-4xl mb-2">🔕</div>
                   <div className="text-sm font-bold text-white">Nothing yet</div>
-                  <div className="text-xs text-zinc-500 mt-1">Follow people, rate games, and join discussions to see activity here.</div>
+                  <div className="text-xs text-zinc-400 mt-1">Follow people, rate games, and join discussions to see activity here.</div>
                 </div>
               ) : notifs.map((n) => {
                 const name = n.profile?.display_name || `@${n.profile?.handle || "someone"}`;
@@ -2852,8 +3164,8 @@ function HomeContent() {
                       <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                         {avatar}
                         <div className="flex-1 min-w-0">
-                          <div className="text-xs text-white"><span className="font-bold">{name}</span><span className="text-zinc-500"> followed you</span></div>
-                          <div className="text-[11px] text-zinc-600">{when}</div>
+                          <div className="text-xs text-white"><span className="font-bold">{name}</span><span className="text-zinc-400"> followed you</span></div>
+                          <div className="text-[11px] text-zinc-400">{when}</div>
                         </div>
                         <span className="text-lg shrink-0">👤</span>
                       </div>
@@ -2865,8 +3177,8 @@ function HomeContent() {
                     <div key={n.id} className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-900 border border-zinc-800">
                       {avatar}
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs text-white"><span className="font-bold">{name}</span><span className="text-zinc-500"> reacted to your comment</span></div>
-                        <div className="text-[11px] text-zinc-600">{when}</div>
+                        <div className="text-xs text-white"><span className="font-bold">{name}</span><span className="text-zinc-400"> reacted to your comment</span></div>
+                        <div className="text-[11px] text-zinc-400">{when}</div>
                       </div>
                       <span className="text-xl shrink-0">{n.data.emoji}</span>
                     </div>
@@ -2878,11 +3190,11 @@ function HomeContent() {
                     <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-all">
                       {avatar}
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs text-white"><span className="font-bold">{name}</span> <span className="text-zinc-500">rated</span></div>
-                        <div className="text-sm font-bold text-white truncate">{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</div>
-                        <div className="text-[11px] text-zinc-600">{when}</div>
+                        <div className="text-xs text-white"><span className="font-bold">{name}</span> <span className="text-zinc-400">rated</span></div>
+                        <div className="text-sm font-bold text-white truncate">{bareMatchup(r.away_team, r.away_score, r.home_team, r.home_score, r.sport) || <>{r.away_team} {r.away_score} — {r.home_team} {r.home_score}</>}</div>
+                        <div className="text-[11px] text-zinc-400">{when}</div>
                       </div>
-                      <div className="w-9 h-9 flex items-center justify-center text-white font-extrabold rounded-lg text-sm shrink-0" style={{ backgroundColor: rc(parseFloat(r.rating)) }}>{parseFloat(r.rating).toFixed(1)}</div>
+                      <div className="w-9 h-9 flex items-center justify-center font-extrabold rounded-lg text-sm shrink-0" style={badgeStyle(rc(parseFloat(r.rating)))}>{parseFloat(r.rating).toFixed(1)}</div>
                     </div>
                   </Link>
                 );

@@ -5,6 +5,8 @@ import Nav from "@/components/Nav";
 import { Icon } from "@/components/ui";
 import { useAuth } from "@/components/AuthProvider";
 import { settleMyPicks } from "@/lib/sbrest";
+import { onColor, readable } from "@/lib/colors";
+import { gameDay } from "@/lib/gameDay";
 
 const ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports";
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
@@ -271,7 +273,9 @@ export default function PredictionsPage() {
         sport: game.sport,
         mode: "pickem",
         game_id: game.id,
-        game_date: game.date ? game.date.slice(0, 10) : null,
+        // The day the game is played in US Eastern time, not the UTC day: an
+        // evening game is already "tomorrow" in UTC.
+        game_date: game.date ? (gameDay(game.date) || game.date.slice(0, 10)) : null,
         pick_type: pickType,
         pick_value: pickValue,
         pick_label: pickLabel,
@@ -302,11 +306,12 @@ export default function PredictionsPage() {
         setMyPicks(refreshed);
         setToast(existingThisGame ? "Pick updated" : "Pick locked in");
       } else {
-        const t = await res.text();
-        setToast(`Error: ${t.substring(0, 60)}`);
+        console.error("Pick save:", res.status, (await res.text()).substring(0, 200));
+        setToast("Couldn't save your pick. Try again.");
       }
     } catch (e) {
-      setToast(`Error: ${e.message}`);
+      console.error("Pick save:", e);
+      setToast("Couldn't save your pick. Try again.");
     }
     setSaving(null);
     setTimeout(() => setToast(""), 2000);
@@ -346,13 +351,13 @@ export default function PredictionsPage() {
         <div className="flex gap-1 p-1 rounded-full bg-zinc-900 border border-zinc-800 mb-3 w-fit mx-auto">
           <button
             onClick={() => changeViewMode("fun")}
-            className={`px-4 py-1.5 rounded-full text-[11px] font-bold transition-all ${viewMode === "fun" ? "bg-red-600 text-white" : "text-zinc-500"}`}
+            className={`px-4 py-1.5 rounded-full text-[11px] font-bold transition-all ${viewMode === "fun" ? "bg-red-600 text-white" : "text-zinc-400"}`}
           >
             Fun
           </button>
           <button
             onClick={() => changeViewMode("units")}
-            className={`px-4 py-1.5 rounded-full text-[11px] font-bold transition-all inline-flex items-center gap-1 ${viewMode === "units" ? "bg-red-600 text-white" : "text-zinc-500"}`}
+            className={`px-4 py-1.5 rounded-full text-[11px] font-bold transition-all inline-flex items-center gap-1 ${viewMode === "units" ? "bg-red-600 text-white" : "text-zinc-400"}`}
           >
             <Icon name="wallet" className="w-3 h-3" /> Units
           </button>
@@ -370,19 +375,19 @@ export default function PredictionsPage() {
             <div className="flex items-center gap-4">
               {viewMode === "units" && (
                 <Link href="/predictions/breakdown" className="text-right hover:opacity-80 transition-opacity">
-                  <div className="text-2xl font-extrabold" style={{ color: totalUnits > 0 ? "#22c55e" : totalUnits < 0 ? "#ef4444" : "#a1a1aa" }}>{unitsStr}u</div>
-                  <div className="text-[10px] text-zinc-500 font-bold tracking-wider">UNITS ›</div>
+                  <div className="text-2xl font-extrabold" style={{ color: readable(totalUnits > 0 ? "#22c55e" : totalUnits < 0 ? "#ef4444" : "#a1a1aa") }}>{unitsStr}u</div>
+                  <div className="text-[10px] text-zinc-400 font-bold tracking-wider">UNITS ›</div>
                 </Link>
               )}
               <div className="text-right">
-                <div className="text-2xl font-extrabold" style={{ color: winPct >= 50 ? "#22c55e" : "#ef4444" }}>{winPct}%</div>
-                <div className="text-[10px] text-zinc-500 font-bold tracking-wider">WIN RATE</div>
+                <div className="text-2xl font-extrabold" style={{ color: readable(winPct >= 50 ? "#22c55e" : "#ef4444") }}>{winPct}%</div>
+                <div className="text-[10px] text-zinc-400 font-bold tracking-wider">WIN RATE</div>
               </div>
             </div>
           </div>
           {pendingPicks.length > 0 && (
             <div className="flex items-center justify-between mt-2">
-              <span className="text-[11px] text-zinc-500">{pendingPicks.length} pick{pendingPicks.length === 1 ? "" : "s"} awaiting results</span>
+              <span className="text-[11px] text-zinc-400">{pendingPicks.length} pick{pendingPicks.length === 1 ? "" : "s"} awaiting results</span>
               <button
                 onClick={handleCheckResults}
                 disabled={checking}
@@ -412,20 +417,20 @@ export default function PredictionsPage() {
 
         {/* Sub-tabs */}
         <div className="flex gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800 mb-4">
-          <button onClick={() => setSubTab("make")} className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${subTab === "make" ? "bg-red-600 text-white" : "text-zinc-500"}`}>Make Picks</button>
-          <button onClick={() => setSubTab("mine")} className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${subTab === "mine" ? "bg-red-600 text-white" : "text-zinc-500"}`}>My Picks ({myPicks.length})</button>
+          <button onClick={() => setSubTab("make")} className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${subTab === "make" ? "bg-red-600 text-white" : "text-zinc-400"}`}>Make Picks</button>
+          <button onClick={() => setSubTab("mine")} className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${subTab === "mine" ? "bg-red-600 text-white" : "text-zinc-400"}`}>My Picks ({myPicks.length})</button>
         </div>
 
         {/* ===== MAKE PICKS ===== */}
         {subTab === "make" && (
           <>
-            {loading && <div className="text-center py-12 text-zinc-500 text-sm">Loading upcoming games…</div>}
+            {loading && <div className="text-center py-12 text-zinc-400 text-sm">Loading upcoming games…</div>}
 
             {!loading && games.length === 0 && (
               <div className="text-center py-16">
                 <Icon name="calendar" className="w-12 h-12 text-zinc-600 mx-auto mb-3" />
                 <div className="text-base font-bold text-white">No upcoming games</div>
-                <div className="text-sm text-zinc-500 mt-1">No scheduled {sportLabel(sport)} games to predict right now.</div>
+                <div className="text-sm text-zinc-400 mt-1">No scheduled {sportLabel(sport)} games to predict right now.</div>
               </div>
             )}
 
@@ -438,7 +443,7 @@ export default function PredictionsPage() {
                   <div className="h-[3px]" style={{ background: `linear-gradient(90deg, ${g.away.color} 50%, ${g.home.color} 50%)` }} />
                   <div className="p-3.5">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-[11px] font-bold text-zinc-500 uppercase tracking-wide">{fmtGameTime(g.date)}</span>
+                      <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wide">{fmtGameTime(g.date)}</span>
                       {pick && <span className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/15 text-green-400 font-bold inline-flex items-center gap-0.5"><Icon name="check" className="w-2.5 h-2.5" strokeWidth={3} /> Your Pick</span>}
                     </div>
 
@@ -448,10 +453,10 @@ export default function PredictionsPage() {
                         <div key={i} className={`flex items-center gap-2 ${i === 0 ? "" : "flex-row-reverse"}`}>
                           {t.logo
                             ? <img src={t.logo} alt={t.abbr} className="w-8 h-8 object-contain" />
-                            : <div className="w-8 h-8 rounded-lg flex items-center justify-center text-[10px] font-bold text-white" style={{ background: t.color }}>{t.abbr}</div>}
+                            : <div className="w-8 h-8 rounded-lg flex items-center justify-center text-[10px] font-bold" style={{ background: t.color, color: onColor(t.color) }}>{t.abbr}</div>}
                           <div className={i === 0 ? "" : "text-right"}>
                             <div className="text-sm font-bold text-white">{t.abbr}</div>
-                            <div className="text-[10px] text-zinc-500">{t.record}</div>
+                            <div className="text-[10px] text-zinc-400">{t.record}</div>
                           </div>
                         </div>
                       ))}
@@ -459,7 +464,7 @@ export default function PredictionsPage() {
 
                     {/* Winner pick */}
                     <div className="mb-2">
-                      <div className="text-[10px] font-bold text-zinc-600 tracking-widest uppercase mb-1">Pick the winner</div>
+                      <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase mb-1">Pick the winner</div>
                       <div className="flex gap-2">
                         {[g.away, g.home].map((t, i) => {
                           const selected = pick?.pick_type === "winner" && pick?.pick_value === t.abbr;
@@ -472,7 +477,7 @@ export default function PredictionsPage() {
                               className={`flex-1 py-2 rounded-lg text-xs font-bold border-2 transition-all ${selected ? "bg-green-500/15 text-green-400 border-green-500/50" : "bg-zinc-950 text-zinc-400 border-transparent hover:border-zinc-700"}`}
                             >
                               {t.abbr}
-                              {ml != null && <span className="block text-[11px] font-semibold opacity-70 mt-0.5">ML {fmtML(ml)}</span>}
+                              {ml != null && <span className="block text-[11px] font-semibold mt-0.5">ML {fmtML(ml)}</span>}
                             </button>
                           );
                         })}
@@ -482,7 +487,7 @@ export default function PredictionsPage() {
                     {/* ATS pick — only if a spread is available */}
                     {viewMode === "units" && g.spread != null && g.favAbbr && (
                       <div>
-                        <div className="text-[10px] font-bold text-zinc-600 tracking-widest uppercase mb-1">
+                        <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase mb-1">
                           Against the spread
                         </div>
                         <div className="flex gap-2">
@@ -500,7 +505,7 @@ export default function PredictionsPage() {
                                 className={`flex-1 py-2 rounded-lg text-xs font-bold border-2 transition-all ${selected ? "bg-green-500/15 text-green-400 border-green-500/50" : "bg-zinc-950 text-zinc-400 border-transparent hover:border-zinc-700"}`}
                               >
                                 {t.abbr} {lineLabel}
-                                <span className="block text-[11px] font-semibold opacity-70 mt-0.5">{so != null ? fmtML(so) : "-110"}</span>
+                                <span className="block text-[11px] font-semibold mt-0.5">{so != null ? fmtML(so) : "-110"}</span>
                               </button>
                             );
                           })}
@@ -509,7 +514,7 @@ export default function PredictionsPage() {
                     )}
 
                     {pick && (
-                      <div className="text-[11px] text-zinc-500 mt-2 text-center">
+                      <div className="text-[11px] text-zinc-400 mt-2 text-center">
                         Your pick: <span className="text-green-400 font-bold">{pick.pick_label}</span> · locks at {startTerm(g.sport)}
                       </div>
                     )}
@@ -523,26 +528,26 @@ export default function PredictionsPage() {
         {/* ===== MY PICKS ===== */}
         {subTab === "mine" && (
           <>
-            {picksLoading && <div className="text-center py-12 text-zinc-500 text-sm">Loading your picks…</div>}
+            {picksLoading && <div className="text-center py-12 text-zinc-400 text-sm">Loading your picks…</div>}
 
             {!picksLoading && myPicks.length === 0 && (
               <div className="text-center py-16">
                 <Icon name="target" className="w-12 h-12 text-zinc-600 mx-auto mb-3" />
                 <div className="text-base font-bold text-white">No picks yet</div>
-                <div className="text-sm text-zinc-500 mt-1">Head to Make Picks to predict some games.</div>
+                <div className="text-sm text-zinc-400 mt-1">Head to Make Picks to predict some games.</div>
               </div>
             )}
 
             {!picksLoading && pendingPicks.length > 0 && (
               <>
-                <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2">⏳ Pending ({pendingPicks.length})</div>
+                <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2">⏳ Pending ({pendingPicks.length})</div>
                 {pendingPicks.map(p => {
                   const href = gameHref(p.game_id, p.sport);
                   return (
                     <Link key={p.id} href={href} className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-colors">
                       <div className="flex-1">
                         <div className="text-sm font-bold text-white">{p.pick_label}</div>
-                        <div className="text-[11px] text-zinc-500">
+                        <div className="text-[11px] text-zinc-400">
                           {sportEmoji(p.sport)} {p.pick_type === "ats" ? "Against the spread" : "Moneyline"}
                           {p.locks_at && ` · locks ${fmtGameTime(p.locks_at)}`}
                         </div>
@@ -556,7 +561,7 @@ export default function PredictionsPage() {
 
             {!picksLoading && settledPicks.length > 0 && (
               <>
-                <div className="text-[11px] font-bold text-zinc-500 tracking-widest uppercase mb-2 mt-4 flex items-center gap-1.5"><Icon name="list" className="w-3 h-3" /> Settled ({settledPicks.length})</div>
+                <div className="text-[11px] font-bold text-zinc-400 tracking-widest uppercase mb-2 mt-4 flex items-center gap-1.5"><Icon name="list" className="w-3 h-3" /> Settled ({settledPicks.length})</div>
                 {settledPicks.map(p => {
                   const c = p.status === "won" ? { bg: "bg-green-500/15", tx: "text-green-400", lbl: "WON", icon: "check" }
                     : p.status === "lost" ? { bg: "bg-red-500/15", tx: "text-red-400", lbl: "LOST", icon: "x" }
@@ -568,14 +573,14 @@ export default function PredictionsPage() {
                       <span className={`w-7 h-7 rounded-lg flex items-center justify-center text-sm font-extrabold shrink-0 ${c.bg} ${c.tx}`}>{c.icon ? <Icon name={c.icon} className="w-4 h-4" strokeWidth={3} /> : "–"}</span>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-bold text-white truncate">{p.pick_label}</div>
-                        <div className="text-[11px] text-zinc-500">
+                        <div className="text-[11px] text-zinc-400">
                           {score
                             ? <span className="text-zinc-400 font-semibold">Final: {score}</span>
                             : <>{sportEmoji(p.sport)} {p.pick_type === "ats" ? "Against the spread" : "Moneyline"}</>}
                         </div>
                       </div>
                       {p.units != null && (
-                        <span className="text-xs font-extrabold shrink-0" style={{ color: parseFloat(p.units) > 0 ? "#22c55e" : parseFloat(p.units) < 0 ? "#ef4444" : "#a1a1aa" }}>
+                        <span className="text-xs font-extrabold shrink-0" style={{ color: readable(parseFloat(p.units) > 0 ? "#22c55e" : parseFloat(p.units) < 0 ? "#ef4444" : "#a1a1aa") }}>
                           {parseFloat(p.units) >= 0 ? "+" : ""}{parseFloat(p.units).toFixed(2)}u
                         </span>
                       )}

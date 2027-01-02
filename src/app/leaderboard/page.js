@@ -4,6 +4,7 @@ import Link from "next/link";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
 import { repScore, repTier } from "@/lib/reputation";
+import { readable, rankColor } from "@/lib/colors";
 
 const MIN_PICKS_FOR_PCT = 5; // minimum settled picks to qualify for the win% board
 
@@ -70,6 +71,7 @@ export default function LeaderboardPage() {
         // Group by user, split by mode
         const byUser = {};
         preds.forEach(p => {
+          if (!p.user_id) return;
           if (!byUser[p.user_id]) byUser[p.user_id] = { pickem: [], streak: [] };
           if (p.mode === "streak") byUser[p.user_id].streak.push(p);
           else byUser[p.user_id].pickem.push(p);
@@ -141,11 +143,13 @@ export default function LeaderboardPage() {
         if (cancelled) return;
         const stats = {};
         const ensure = (u) => (stats[u] || (stats[u] = { ratings: 0, reviews: 0, comments: 0, likes: 0, followers: 0 }));
-        ratings.forEach((r) => { const s = ensure(r.user_id); if (r.rating != null) s.ratings++; if (r.review) s.reviews++; });
+        // Rows with no user (a few old ratings) are skipped: they are nobody's to
+        // rank, and a "null" id makes the profile lookup below fail for everyone.
+        ratings.forEach((r) => { if (!r.user_id) return; const s = ensure(r.user_id); if (r.rating != null) s.ratings++; if (r.review) s.reviews++; });
         const owner = {};
-        comments.forEach((c) => { ensure(c.user_id).comments++; owner[c.id] = c.user_id; });
+        comments.forEach((c) => { if (!c.user_id) return; ensure(c.user_id).comments++; owner[c.id] = c.user_id; });
         reactions.forEach((r) => { const o = owner[r.comment_id]; if (o && r.user_id !== o) ensure(o).likes++; });
-        follows.forEach((f) => { ensure(f.following_id).followers++; });
+        follows.forEach((f) => { if (f.following_id) ensure(f.following_id).followers++; });
         const list = Object.entries(stats)
           .map(([uid, s]) => ({ user_id: uid, ...s, rep: repScore(s) }))
           .filter((x) => x.rep > 0)
@@ -228,21 +232,21 @@ export default function LeaderboardPage() {
               className={`p-2.5 rounded-xl text-center transition-all border ${board === b.id ? "bg-red-600/15 border-red-600/50" : "bg-zinc-900 border-zinc-800 hover:border-zinc-700"}`}
             >
               <div className="text-lg">{b.icon}</div>
-              <div className={`text-[9px] font-bold mt-0.5 ${board === b.id ? "text-white" : "text-zinc-500"}`}>{b.label}</div>
+              <div className={`text-[10px] font-bold mt-0.5 ${board === b.id ? "text-white" : "text-zinc-400"}`}>{b.label}</div>
             </button>
           ))}
         </div>
 
         {/* Active board blurb */}
-        <div className="text-xs text-zinc-500 mb-3 text-center">{activeBoard?.blurb}</div>
+        <div className="text-xs text-zinc-400 mb-3 text-center">{activeBoard?.blurb}</div>
 
-        {boardLoading && <div className="text-center py-12 text-zinc-500 text-sm">Loading leaderboard…</div>}
+        {boardLoading && <div className="text-center py-12 text-zinc-400 text-sm">Loading leaderboard…</div>}
 
         {!boardLoading && ranked.length === 0 && (
           <div className="text-center py-16">
             <div className="text-5xl mb-3">{activeBoard?.icon}</div>
             <div className="text-base font-bold text-white">Nothing here yet</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">
               {board === "rep"
                 ? "Once people start rating games and posting comments, they'll rank here."
                 : board === "winpct"
@@ -255,11 +259,10 @@ export default function LeaderboardPage() {
         {!boardLoading && ranked.map((row, i) => {
           const s = statFor(row);
           const isMe = user && row.user_id === user.id;
-          const rankColor = i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b";
           const name = row.profile?.display_name || (row.profile?.handle ? `@${row.profile.handle}` : "Anonymous");
           const inner = (
             <div className={`flex items-center gap-3 p-3 rounded-xl mb-2 border transition-all ${isMe ? "bg-red-600/10 border-red-600/40" : "bg-zinc-900 border-zinc-800 hover:border-zinc-700"}`}>
-              <span className="text-base font-extrabold w-6 text-center shrink-0" style={{ color: rankColor }}>{i + 1}</span>
+              <span className="text-base font-extrabold w-6 text-center shrink-0" style={{ color: rankColor(i) }}>{i + 1}</span>
               {row.profile?.avatar_url ? (
                 <img src={row.profile.avatar_url} referrerPolicy="no-referrer" className="w-9 h-9 rounded-full shrink-0" />
               ) : (
@@ -269,9 +272,9 @@ export default function LeaderboardPage() {
               )}
               <div className="flex-1 min-w-0">
                 <div className="text-sm font-bold text-white truncate">{name}{isMe && <span className="text-[10px] text-red-400 ml-1">you</span>}</div>
-                <div className="text-[10px] text-zinc-500">{s.sub}</div>
+                <div className="text-[10px] text-zinc-400">{s.sub}</div>
               </div>
-              <div className="text-lg font-extrabold shrink-0" style={{ color: s.color || "#ffffff" }}>{s.big}</div>
+              <div className="text-lg font-extrabold shrink-0" style={{ color: readable(s.color || "#ffffff") }}>{s.big}</div>
             </div>
           );
           return row.profile?.handle
@@ -281,12 +284,12 @@ export default function LeaderboardPage() {
 
         {/* Your rank, if off-screen */}
         {!boardLoading && user && myRank >= 0 && (
-          <div className="text-[10px] text-zinc-500 text-center mt-3">
+          <div className="text-[10px] text-zinc-400 text-center mt-3">
             You're ranked #{myRank + 1} of {ranked.length} on this board
           </div>
         )}
         {!boardLoading && user && myRank < 0 && ranked.length > 0 && (
-          <div className="text-[10px] text-zinc-600 text-center mt-3">
+          <div className="text-[10px] text-zinc-400 text-center mt-3">
             {board === "rep"
               ? "Rate games, write reviews, and get likes on your comments to climb the rankings."
               : board === "winpct"

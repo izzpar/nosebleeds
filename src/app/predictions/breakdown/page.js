@@ -3,9 +3,16 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { useAuth } from "@/components/AuthProvider";
+import { readable } from "@/lib/colors";
+
+const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒" };
 
 function fmtDate(iso) {
   if (!iso) return "";
+  // A bare day ("2027-01-04") is that calendar day. Read as a timestamp it is
+  // UTC midnight, which is the evening before in the US.
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (m) return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
@@ -80,7 +87,7 @@ export default function BreakdownPage() {
     if (st === "won") return { bg: "bg-green-500/15", tx: "text-green-400", lbl: "WON" };
     if (st === "lost") return { bg: "bg-red-500/15", tx: "text-red-400", lbl: "LOST" };
     if (st === "push") return { bg: "bg-zinc-800", tx: "text-zinc-400", lbl: "PUSH" };
-    return { bg: "bg-zinc-800", tx: "text-zinc-500", lbl: "PENDING" };
+    return { bg: "bg-zinc-800", tx: "text-zinc-400", lbl: "PENDING" };
   };
 
   const TABS = [
@@ -106,29 +113,29 @@ export default function BreakdownPage() {
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${tab === t.id ? "bg-red-600 text-white" : "text-zinc-500"}`}
+              className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${tab === t.id ? "bg-red-600 text-white" : "text-zinc-400"}`}
             >
               {t.label}
             </button>
           ))}
         </div>
 
-        {loading && <div className="text-center py-12 text-zinc-500 text-sm">Loading…</div>}
-        {!loading && !user && <div className="text-center py-12 text-zinc-500 text-sm">Sign in to see your breakdown.</div>}
+        {loading && <div className="text-center py-12 text-zinc-400 text-sm">Loading…</div>}
+        {!loading && !user && <div className="text-center py-12 text-zinc-400 text-sm">Sign in to see your breakdown.</div>}
 
         {/* ===== UNITS TAB ===== */}
         {!loading && user && tab === "units" && (
           <>
             <div className="rounded-2xl bg-gradient-to-br from-red-900/40 via-zinc-900 to-zinc-900 border border-zinc-800 p-4 mb-4 text-center">
               <div className="text-[10px] font-bold text-red-400 tracking-widest uppercase">Net Units</div>
-              <div className="text-4xl font-extrabold mt-1" style={{ color: totalUnits > 0 ? "#22c55e" : totalUnits < 0 ? "#ef4444" : "#a1a1aa" }}>
+              <div className="text-4xl font-extrabold mt-1" style={{ color: readable(totalUnits > 0 ? "#22c55e" : totalUnits < 0 ? "#ef4444" : "#a1a1aa") }}>
                 {totalUnits >= 0 ? "+" : ""}{totalUnits.toFixed(2)}u
               </div>
-              <div className="text-[10px] text-zinc-500 mt-1">{wins}W · {losses}L{pushes ? ` · ${pushes}P` : ""} settled</div>
+              <div className="text-[10px] text-zinc-400 mt-1">{wins}W · {losses}L{pushes ? ` · ${pushes}P` : ""} settled</div>
             </div>
 
             {unitsRows.length === 0 && (
-              <div className="text-center py-12 text-zinc-600 text-sm">No settled picks with units yet.</div>
+              <div className="text-center py-12 text-zinc-400 text-sm">No settled picks with units yet.</div>
             )}
 
             {unitsRows.map(p => {
@@ -139,14 +146,14 @@ export default function BreakdownPage() {
                   className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-colors">
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-bold text-white truncate">{p.pick_label}</div>
-                    <div className="text-[10px] text-zinc-500">
-                      {p.sport === "mlb" ? "⚾" : "🏈"} {p.pick_type === "ats" ? "ATS" : "Moneyline"}
+                    <div className="text-[10px] text-zinc-400">
+                      {SPORT_EMOJI[p.sport] || "🏈"} {p.pick_type === "ats" ? "ATS" : "Moneyline"}
                       {p.moneyline != null && ` · ${p.moneyline > 0 ? "+" : ""}${p.moneyline}`}
                       {p.settled_at && ` · ${fmtDate(p.settled_at)}`}
                     </div>
                   </div>
-                  <span className={`text-[9px] px-2 py-1 rounded-full font-bold ${s.bg} ${s.tx}`}>{s.lbl}</span>
-                  <div className="text-sm font-extrabold w-14 text-right" style={{ color: u > 0 ? "#22c55e" : u < 0 ? "#ef4444" : "#a1a1aa" }}>
+                  <span className={`text-[10px] px-2 py-1 rounded-full font-bold ${s.bg} ${s.tx}`}>{s.lbl}</span>
+                  <div className="text-sm font-extrabold w-14 text-right" style={{ color: readable(u > 0 ? "#22c55e" : u < 0 ? "#ef4444" : "#a1a1aa") }}>
                     {u >= 0 ? "+" : ""}{u.toFixed(2)}u
                   </div>
                 </Link>
@@ -159,7 +166,7 @@ export default function BreakdownPage() {
         {!loading && user && tab === "picks" && (
           <>
             {pickem.length === 0 && (
-              <div className="text-center py-12 text-zinc-600 text-sm">No pick'em picks yet.</div>
+              <div className="text-center py-12 text-zinc-400 text-sm">No pick'em picks yet.</div>
             )}
             {pickem.map(p => {
               const s = statusStyle(p.status);
@@ -168,12 +175,12 @@ export default function BreakdownPage() {
                   className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800 hover:border-red-600/40 transition-colors">
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-bold text-white truncate">{p.pick_label}</div>
-                    <div className="text-[10px] text-zinc-500">
-                      {p.sport === "mlb" ? "⚾" : "🏈"} {p.pick_type === "ats" ? "Against the spread" : "Moneyline"}
+                    <div className="text-[10px] text-zinc-400">
+                      {SPORT_EMOJI[p.sport] || "🏈"} {p.pick_type === "ats" ? "Against the spread" : "Moneyline"}
                       {p.locks_at && ` · ${fmtDate(p.locks_at)}`}
                     </div>
                   </div>
-                  <span className={`text-[9px] px-2 py-1 rounded-full font-bold ${s.bg} ${s.tx}`}>{s.lbl}</span>
+                  <span className={`text-[10px] px-2 py-1 rounded-full font-bold ${s.bg} ${s.tx}`}>{s.lbl}</span>
                 </Link>
               );
             })}
@@ -187,7 +194,7 @@ export default function BreakdownPage() {
               <div className="text-center py-16">
                 <div className="text-5xl mb-3">🔥</div>
                 <div className="text-base font-bold text-white">No streak picks yet</div>
-                <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Beat the Streak picks will show up here once that mode is live.</div>
+                <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Beat the Streak picks will show up here once that mode is live.</div>
               </div>
             ) : (
               streak.map(p => {
@@ -196,9 +203,9 @@ export default function BreakdownPage() {
                   <div key={p.id} className="flex items-center gap-3 p-3 rounded-xl mb-2 bg-zinc-900 border border-zinc-800">
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-bold text-white truncate">{p.pick_label}</div>
-                      <div className="text-[10px] text-zinc-500">{fmtDate(p.game_date || p.locks_at)}</div>
+                      <div className="text-[10px] text-zinc-400">{fmtDate(p.game_date || p.locks_at)}</div>
                     </div>
-                    <span className={`text-[9px] px-2 py-1 rounded-full font-bold ${s.bg} ${s.tx}`}>{s.lbl}</span>
+                    <span className={`text-[10px] px-2 py-1 rounded-full font-bold ${s.bg} ${s.tx}`}>{s.lbl}</span>
                   </div>
                 );
               })

@@ -3,6 +3,8 @@ import { useState, useEffect, use } from "react";
 import { nflWeekLabel } from "@/lib/nfl";
 import Link from "next/link";
 import Nav from "@/components/Nav";
+import { avgColor, onColor, readable, rankColor } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
 
 const SPORT_PATHS = { nfl: "football/nfl", mlb: "baseball/mlb", nba: "basketball/nba", nhl: "hockey/nhl" };
 const SPORT_EMOJI = { nfl: "🏈", mlb: "⚾", nba: "🏀", nhl: "🏒" };
@@ -98,17 +100,17 @@ export default function TeamPage({ params }) {
   const GameRow = ({ g, rank }) => (
     <Link href={gameHref(g.game_id)} className="block">
       <div className="flex items-center gap-3 p-2.5 rounded-xl mb-2 bg-zinc-950 hover:bg-zinc-900 transition-colors">
-        {rank != null && <span className="text-base font-extrabold w-5 text-center" style={{ color: rank === 0 ? "#fbbf24" : rank === 1 ? "#a1a1aa" : rank === 2 ? "#b45309" : "#52525b" }}>{rank + 1}</span>}
+        {rank != null && <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(rank) }}>{rank + 1}</span>}
         <div className="flex-1 min-w-0">
-          <div className="text-sm font-bold text-white">{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</div>
-          <div className="text-[10px] text-zinc-500">{g.count} {g.count === 1 ? "rater" : "raters"}{sport === "nfl" && g.week ? ` · ${nflWeekLabel(g.week)}` : g.season ? ` · ${g.season}` : ""}</div>
+          <div className="text-sm font-bold text-white">{bareMatchup(g.away_team, g.away_score, g.home_team, g.home_score) || <>{g.away_team} {g.away_score} — {g.home_team} {g.home_score}</>}</div>
+          <div className="text-[10px] text-zinc-400">{g.count} {g.count === 1 ? "rater" : "raters"}{sport === "nfl" && g.week ? ` · ${nflWeekLabel(g.week)}` : g.season ? ` · ${g.season}` : ""}</div>
         </div>
-        <div className="w-11 h-11 flex items-center justify-center text-white font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: rc(g.avg) }}>{g.avg.toFixed(1)}</div>
+        <div className="w-11 h-11 flex items-center justify-center font-extrabold rounded-xl text-base shrink-0" style={{ backgroundColor: avgColor(g.avg.toFixed(1)), color: onColor(avgColor(g.avg.toFixed(1))) }}>{g.avg.toFixed(1)}</div>
       </div>
     </Link>
   );
 
-  if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-500">Loading {abbr}…</div>;
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-400">Loading {abbr}…</div>;
 
   return (
     <div className="min-h-screen pb-24">
@@ -137,7 +139,7 @@ export default function TeamPage({ params }) {
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-8 text-center">
             <div className="text-5xl mb-3">{SPORT_EMOJI[sport] || "📊"}</div>
             <div className="text-base font-bold text-white">No rated games yet</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Once the community rates {team?.name || abbr} games, they'll show up here.</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Once the community rates {team?.name || abbr} games, they'll show up here.</div>
             <Link href="/?tab=games" className="inline-block mt-4 px-6 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold">Browse Games →</Link>
           </div>
         ) : (
@@ -146,21 +148,21 @@ export default function TeamPage({ params }) {
             <div className="grid grid-cols-3 gap-2 mb-4">
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
                 <div className="text-2xl font-extrabold text-white">{totalGames}</div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">Games</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Games</div>
               </div>
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
-                <div className="text-2xl font-extrabold" style={{ color: rc(parseFloat(overallAvg)) }}>{overallAvg}</div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">Avg</div>
+                <div className="text-2xl font-extrabold" style={{ color: readable(avgColor(overallAvg)) }}>{overallAvg}</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Avg</div>
               </div>
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
                 <div className="text-2xl font-extrabold text-green-400">{worthPct != null ? `${worthPct}%` : "—"}</div>
-                <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase">Worth It</div>
+                <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Worth It</div>
               </div>
             </div>
 
             {/* Distribution */}
             <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4">
-              <div className="text-[10px] font-bold text-zinc-500 tracking-widest uppercase mb-3">Watchability of their games</div>
+              <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase mb-3">Watchability of their games</div>
               <div className="flex gap-1 mb-1" style={{ height: "56px" }}>
                 {dist.map((c, i) => (
                   <div key={i} className="flex-1 relative group cursor-help">
@@ -171,7 +173,7 @@ export default function TeamPage({ params }) {
                 ))}
               </div>
               <div className="flex gap-1">
-                {dist.map((_, i) => <div key={i} className="flex-1 text-center"><span className="text-[10px] text-zinc-500 font-bold">{i + 1}</span></div>)}
+                {dist.map((_, i) => <div key={i} className="flex-1 text-center"><span className="text-[10px] text-zinc-400 font-bold">{i + 1}</span></div>)}
               </div>
             </div>
 
@@ -195,7 +197,7 @@ export default function TeamPage({ params }) {
                 <h3 className="text-base font-bold text-white mb-3">🌟 Fan-Favorite Players</h3>
                 {topMvps.map(([name, votes], i) => (
                   <Link key={name} href={`/player/${encodeURIComponent(name)}`} className="flex items-center gap-3 p-2.5 rounded-xl mb-1.5 bg-zinc-950 hover:bg-zinc-900 transition-colors">
-                    <span className="text-base font-extrabold w-5 text-center" style={{ color: i === 0 ? "#fbbf24" : i === 1 ? "#a1a1aa" : i === 2 ? "#b45309" : "#52525b" }}>{i + 1}</span>
+                    <span className="text-base font-extrabold w-5 text-center" style={{ color: rankColor(i) }}>{i + 1}</span>
                     <span className="flex-1 text-sm font-bold text-white truncate">{name}</span>
                     <span className="text-xs font-bold text-red-400">{votes} MVP {votes === 1 ? "pick" : "picks"}</span>
                   </Link>

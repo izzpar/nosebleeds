@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { Icon } from "@/components/ui";
@@ -32,6 +32,11 @@ export default function StreakPage() {
   const [loading, setLoading] = useState(true);
   const [props, setProps] = useState([]);       // today's curated propositions
   const [myStreakPicks, setMyStreakPicks] = useState([]);
+  // "loading" until my picks have been read once, "failed" when that read did
+  // not come back. A pick is only placed from "ready": without the list there
+  // is no telling whether today already has one, and a second would be stored.
+  const [picksState, setPicksState] = useState("loading");
+  const saveOut = useRef(false); // a pick save is on its way
   const [saving, setSaving] = useState(null);
   const [toast, setToast] = useState("");
   const [checking, setChecking] = useState(false);
@@ -68,6 +73,15 @@ export default function StreakPage() {
   const sbJson = async (res) => {
     try { const d = await res.json(); return Array.isArray(d) ? d : []; }
     catch (e) { return []; }
+  };
+  // My streak picks, oldest first. Throws unless the answer is a list of rows:
+  // an error body must never be taken for "no picks".
+  const readPicks = async () => {
+    const res = await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`);
+    if (!res.ok) throw new Error(`streak picks ${res.status}`);
+    const rows = await res.json();
+    if (!Array.isArray(rows)) throw new Error("streak picks: not a list");
+    return rows;
   };
 
   // ---- Build today's prop pool across sports. Team-to-win for all; plus the
@@ -203,20 +217,28 @@ export default function StreakPage() {
 
   // ---- Load user's streak picks + settle finished ones ----
   useEffect(() => {
-    if (!user) { setMyStreakPicks([]); return; }
+    if (!user) { setMyStreakPicks([]); setPicksState("loading"); return; }
     let cancelled = false;
     async function load() {
+      let data;
       try {
-        const res = await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`);
-        const data = await sbJson(res);
-        if (cancelled) return;
-        setMyStreakPicks(data);
+        data = await readPicks();
+      } catch (e) {
+        console.error("Streak load:", e);
+        // A list read earlier (same person, session renewed) stays as it is.
+        if (!cancelled) setPicksState((s) => (s === "ready" ? s : "failed"));
+        return;
+      }
+      if (cancelled) return;
+      setMyStreakPicks(data);
+      setPicksState("ready");
+      try {
         const settled = await settleStreak(data);
         if (settled > 0 && !cancelled) {
-          const refreshed = await sbJson(await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`));
+          const refreshed = await readPicks();
           if (!cancelled) setMyStreakPicks(refreshed);
         }
-      } catch (e) { console.error("Streak load:", e); }
+      } catch (e) { console.error("Streak reload after settle:", e); } // the list above stays
     }
     load();
     return () => { cancelled = true; };
@@ -252,6 +274,14 @@ export default function StreakPage() {
   async function pickProp(prop) {
     if (!user) { setToast("Sign in to play"); setTimeout(() => setToast(""), 2000); return; }
     if (prop.date && new Date(prop.date).getTime() < Date.now()) { setToast("That game already started"); setTimeout(() => setToast(""), 2000); return; }
+    // One save at a time: a tap on another row while a save is out does not know of that pick yet.
+    if (saveOut.current) return;
+    if (picksState !== "ready") {
+      setToast(picksState === "failed" ? "Couldn't load your picks. Reload the page." : "Still loading your picks…");
+      setTimeout(() => setToast(""), 2200);
+      return;
+    }
+    saveOut.current = true;
     setSaving(prop.key);
     try {
       const body = {
@@ -276,13 +306,28 @@ export default function StreakPage() {
         res = await sbFetch(`predictions`, { method: "POST", headers: { "Prefer": "return=representation" }, body: JSON.stringify(body) });
       }
       if (res.ok) {
-        const refreshed = await sbJson(await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`));
-        setMyStreakPicks(refreshed);
+        // The pick is stored. Show it from what was sent (a new row: from what
+        // came back), so a failed reload can neither hide it nor read as a failed save.
+        const saved = todaysPick
+          ? { ...todaysPick, sport: body.sport, game_id: body.game_id, pick_type: body.pick_type, pick_value: body.pick_value, pick_label: body.pick_label, moneyline: body.moneyline, locks_at: body.locks_at, status: "pending" }
+          : (await sbJson(res))[0];
+        if (saved) setMyStreakPicks((cur) => (todaysPick ? cur.map((p) => (p.id === todaysPick.id ? saved : p)) : [...cur, saved]));
+        else setPicksState("failed"); // stored, but the row did not come back: no more picks until the list is read
         setToast(todaysPick ? "Today's pick changed" : "Locked in — good luck! 🔥");
+        try {
+          const refreshed = await readPicks();
+          setMyStreakPicks(refreshed);
+          setPicksState("ready");
+        } catch (e) { console.error("Streak reload after save:", e); }
       } else {
-        setToast("Error saving pick");
+        console.error("Streak pick save:", res.status);
+        setToast("Couldn't save your pick. Try again.");
       }
-    } catch (e) { setToast("Error: " + e.message); }
+    } catch (e) {
+      console.error("Streak pick save:", e);
+      setToast("Couldn't save your pick. Try again.");
+    }
+    saveOut.current = false;
     setSaving(null);
     setTimeout(() => setToast(""), 2200);
   }
@@ -290,10 +335,16 @@ export default function StreakPage() {
   async function handleCheck() {
     if (!user || checking) return;
     setChecking(true);
-    const n = await settleStreak(myStreakPicks);
-    const refreshed = await sbJson(await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`));
-    setMyStreakPicks(refreshed);
-    setToast(n > 0 ? `${n} result${n === 1 ? "" : "s"} in` : "No finished games yet");
+    try {
+      const n = await settleStreak(myStreakPicks);
+      // A failed reload must not empty the list: readPicks throws instead.
+      setMyStreakPicks(await readPicks());
+      setPicksState("ready");
+      setToast(n > 0 ? `${n} result${n === 1 ? "" : "s"} in` : "No finished games yet");
+    } catch (e) {
+      console.error("Streak check:", e);
+      setToast("Couldn't check results");
+    }
     setChecking(false);
     setTimeout(() => setToast(""), 2200);
   }
@@ -316,7 +367,7 @@ export default function StreakPage() {
         <div className="rounded-2xl overflow-hidden bg-gradient-to-br from-orange-900/50 via-zinc-900 to-zinc-900 border border-orange-600/30 p-5 mb-4 text-center">
           <div className="text-[10px] font-bold text-orange-400 tracking-widest uppercase">Current Streak</div>
           <div className="text-6xl font-extrabold text-white mt-1 mb-1 flex items-center justify-center gap-1">{curStreak}<Icon name="flame" className="w-7 h-7 text-orange-500" /></div>
-          <div className="text-[11px] text-zinc-500">Best ever: {bestStreak} · {settled.filter(p => p.status === "won").length} correct all-time</div>
+          <div className="text-[11px] text-zinc-400">Best ever: {bestStreak} · {settled.filter(p => p.status === "won").length} correct all-time</div>
         </div>
 
         {/* How it works */}
@@ -324,12 +375,19 @@ export default function StreakPage() {
           <span className="text-[11px] text-zinc-400">One pick per day across all sports. Pick a team to win — or a hot MLB hitter to get a hit. Hit it and your streak grows; miss and you're back to zero.</span>
         </div>
 
+        {user && picksState === "failed" && (
+          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4 text-center">
+            <div className="text-sm font-bold text-white">{"Couldn't load your picks"}</div>
+            <div className="text-[11px] text-zinc-400 mt-0.5">{"Your streak and today's pick may not be shown. Reload the page to try again."}</div>
+          </div>
+        )}
+
         {/* Today's pick status */}
         {hasPickedToday && (
           <div className="rounded-2xl bg-zinc-900 border-2 border-orange-600/40 p-4 mb-4">
             <div className="text-[10px] font-bold text-orange-400 tracking-widest uppercase mb-1 flex items-center gap-1"><Icon name="check" className="w-3 h-3" /> Today's Pick</div>
             <div className="text-base font-bold text-white">{todaysPick.pick_label}</div>
-            <div className="text-[10px] text-zinc-500 mt-0.5">
+            <div className="text-[10px] text-zinc-400 mt-0.5">
               {todaysPick.status === "pending" ? `Locks at ${fmtTime(todaysPick.locks_at)} · you can still change it below` : `Result: ${todaysPick.status.toUpperCase()}`}
             </div>
           </div>
@@ -350,13 +408,13 @@ export default function StreakPage() {
           <Link href="/leaderboard" className="text-[10px] font-bold text-orange-400 hover:text-orange-300 inline-flex items-center gap-1"><Icon name="trophy" className="w-3 h-3" /> Streak leaders ›</Link>
         </div>
 
-        {loading && <div className="text-center py-12 text-zinc-500 text-sm">Loading today's slate…</div>}
+        {loading && <div className="text-center py-12 text-zinc-400 text-sm">Loading today's slate…</div>}
 
         {!loading && props.length === 0 && (
           <div className="text-center py-16">
             <Icon name="flame" className="w-12 h-12 text-orange-500/70 mx-auto mb-3" />
             <div className="text-base font-bold text-white">No games on the board today</div>
-            <div className="text-sm text-zinc-500 mt-1 max-w-xs mx-auto">Beat the Streak runs on each day's slate across NFL, MLB, NBA & NHL. Check back on a game day for matchups to pick.</div>
+            <div className="text-sm text-zinc-400 mt-1 max-w-xs mx-auto">Beat the Streak runs on each day's slate across NFL, MLB, NBA & NHL. Check back on a game day for matchups to pick.</div>
           </div>
         )}
 
@@ -385,21 +443,21 @@ export default function StreakPage() {
                   <div className="flex-1 min-w-0">
                     {prop.propClass === "hitter" ? (
                       <>
-                        <div className="text-sm font-bold text-white truncate">{prop.playerName} <span className="text-zinc-500 font-normal">to get a hit</span></div>
-                        <div className="text-[10px] text-zinc-500">⚾ {prop.teamAbbr} {prop.playerPos && `· ${prop.playerPos}`} · {prop.playerAvg} AVG · vs {prop.oppAbbr}</div>
+                        <div className="text-sm font-bold text-white truncate">{prop.playerName} <span className="text-zinc-400 font-normal">to get a hit</span></div>
+                        <div className="text-[10px] text-zinc-400">⚾ {prop.teamAbbr} {prop.playerPos && `· ${prop.playerPos}`} · {prop.playerAvg} AVG · vs {prop.oppAbbr}</div>
                       </>
                     ) : (
                       <>
-                        <div className="text-sm font-bold text-white truncate">{prop.teamName} <span className="text-zinc-500 font-normal">to win</span></div>
-                        <div className="text-[10px] text-zinc-500">{SPORT_EMOJI[prop.sport] || ""} vs {prop.oppAbbr} · {fmtTime(prop.date)}</div>
+                        <div className="text-sm font-bold text-white truncate">{prop.teamName} <span className="text-zinc-400 font-normal">to win</span></div>
+                        <div className="text-[10px] text-zinc-400">{SPORT_EMOJI[prop.sport] || ""} vs {prop.oppAbbr} · {fmtTime(prop.date)}</div>
                       </>
                     )}
                   </div>
-                  <span className="text-zinc-600 text-xs shrink-0">→</span>
+                  <span className="text-zinc-500 text-xs shrink-0">→</span>
                 </Link>
                 {/* Pick / selected button */}
                 <button onClick={() => pickProp(prop)} disabled={isSaving}
-                  className={`w-full mt-3 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center gap-1.5 ${selected ? "bg-orange-600 text-white" : "bg-zinc-950 text-zinc-300 border border-zinc-700 hover:border-orange-600"}`}>
+                  className={`w-full mt-3 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center gap-1.5 ${selected ? "bg-orange-700 text-white" : "bg-zinc-950 text-zinc-300 border border-zinc-700 hover:border-orange-600"}`}>
                   {selected && !isSaving && <Icon name="check" className="w-3.5 h-3.5" strokeWidth={3} />}
                   {isSaving ? "Saving…" : selected ? "Your pick today — tap to keep" : "Make this my pick"}
                 </button>

@@ -6,6 +6,8 @@ import { useAuth } from "@/components/AuthProvider";
 import Nav from "@/components/Nav";
 import { supabase } from "@/lib/supabase";
 import { groupById, groupMembers, groupMessages, postGroupMessage, leaveGroup, inviteUrl } from "@/lib/groups";
+import { readable } from "@/lib/colors";
+import { bareMatchup } from "@/lib/scoreLine";
 
 function rc(r) {
   const n = Math.round(r);
@@ -61,8 +63,14 @@ export default function GroupPage({ params }) {
         return { ...m, count: mine.length, avg: mine.length ? mine.reduce((s, r) => s + parseFloat(r.rating), 0) / mine.length : null };
       }).sort((x, y) => y.count - x.count || (y.avg || 0) - (x.avg || 0));
       const byGame = {};
-      rows.forEach((r) => { const g = (byGame[r.game_id] = byGame[r.game_id] || { ...r, s: 0, n: 0 }); g.s += parseFloat(r.rating); g.n += 1; });
-      const top = Object.values(byGame).filter((g) => g.n >= 2).sort((x, y) => y.s / y.n - x.s / x.n)[0] || null;
+      rows.forEach((r) => {
+        const g = (byGame[r.game_id] = byGame[r.game_id] || { ...r, s: 0, n: 0 });
+        // The first row of a game can lack team names: take them from one that has them.
+        if (!(g.away_team && g.home_team) && r.away_team && r.home_team) Object.assign(g, { away_team: r.away_team, home_team: r.home_team, away_score: r.away_score, home_score: r.home_score, sport: r.sport });
+        g.s += parseFloat(r.rating); g.n += 1;
+      });
+      // A game nobody named cannot be shown, so it cannot be the game of the week.
+      const top = Object.values(byGame).filter((g) => g.n >= 2 && g.away_team && g.home_team).sort((x, y) => y.s / y.n - x.s / x.n)[0] || null;
       setWeek({ board, top });
     })();
   }, [tab, members]);
@@ -86,12 +94,12 @@ export default function GroupPage({ params }) {
     } catch (e) {}
   };
 
-  if (group === undefined) return <div className="min-h-screen flex items-center justify-center text-zinc-500 text-sm">Loading…</div>;
+  if (group === undefined) return <div className="min-h-screen flex items-center justify-center text-zinc-400 text-sm">Loading…</div>;
   if (!group) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center">
       <div className="text-4xl">👥</div>
       <div className="text-white font-bold">Group not found</div>
-      <div className="text-sm text-zinc-500">It may have been deleted, or you&apos;re not a member.</div>
+      <div className="text-sm text-zinc-400">It may have been deleted, or you&apos;re not a member.</div>
       <Link href="/?tab=friends" className="text-red-400 text-sm font-semibold">← Back to Friends</Link>
     </div>
   );
@@ -117,7 +125,7 @@ export default function GroupPage({ params }) {
         {tab === "chat" && (
           <div>
             <div className="space-y-2 mb-3">
-              {messages.length === 0 && <div className="text-center py-10 text-sm text-zinc-500">No messages yet — get it going. 🩸</div>}
+              {messages.length === 0 && <div className="text-center py-10 text-sm text-zinc-400">No messages yet — get it going. 🩸</div>}
               {messages.map((m) => {
                 const mine = m.user_id === user.id;
                 return (
@@ -125,7 +133,7 @@ export default function GroupPage({ params }) {
                     <div className={`max-w-[80%] rounded-2xl px-3 py-2 ${mine ? "bg-red-600 text-white rounded-br-md" : "bg-zinc-900 border border-zinc-800 text-zinc-100 rounded-bl-md"}`}>
                       {!mine && <div className="text-[11px] font-bold text-red-300 mb-0.5">{nameOf(m.user_id)}</div>}
                       <div className="text-sm whitespace-pre-wrap break-words">{m.body}</div>
-                      <div className={`text-[10px] mt-0.5 ${mine ? "text-red-100/70" : "text-zinc-500"}`}>{timeAgo(m.created_at)}</div>
+                      <div className={`text-[10px] mt-0.5 ${mine ? "text-white" : "text-zinc-400"}`}>{timeAgo(m.created_at)}</div>
                     </div>
                   </div>
                 );
@@ -143,13 +151,13 @@ export default function GroupPage({ params }) {
 
         {tab === "week" && (
           <div>
-            {!week && <div className="text-center py-10 text-sm text-zinc-500">Loading…</div>}
+            {!week && <div className="text-center py-10 text-sm text-zinc-400">Loading…</div>}
             {week?.top && (
               <div className="rounded-2xl p-3 mb-3 bg-gradient-to-r from-green-900/40 to-zinc-900 border border-green-800/50">
                 <div className="text-[11px] font-bold text-green-300 tracking-widest uppercase">Group&apos;s game of the week</div>
                 <div className="flex items-center justify-between mt-1">
-                  <span className="text-sm font-bold text-white">{week.top.away_team} {week.top.away_score}–{week.top.home_score} {week.top.home_team}</span>
-                  <span className="text-lg font-extrabold" style={{ color: rc(week.top.s / week.top.n) }}>{(week.top.s / week.top.n).toFixed(1)}</span>
+                  <span className="text-sm font-bold text-white">{bareMatchup(week.top.away_team, week.top.away_score, week.top.home_team, week.top.home_score, week.top.sport) || <>{week.top.away_team} {week.top.away_score}–{week.top.home_score} {week.top.home_team}</>}</span>
+                  <span className="text-lg font-extrabold" style={{ color: readable(rc(week.top.s / week.top.n)) }}>{(week.top.s / week.top.n).toFixed(1)}</span>
                 </div>
               </div>
             )}
@@ -157,10 +165,10 @@ export default function GroupPage({ params }) {
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 divide-y divide-zinc-800">
                 {week.board.map((m, i) => (
                   <div key={m.user_id} className="flex items-center gap-3 px-3 py-2.5">
-                    <span className="w-6 text-center text-sm font-extrabold text-zinc-500">{i + 1}</span>
-                    <span className="flex-1 text-sm font-bold text-white truncate">{m.name}{m.user_id === user.id && <span className="text-zinc-500 font-semibold"> (you)</span>}</span>
+                    <span className="w-6 text-center text-sm font-extrabold text-zinc-400">{i + 1}</span>
+                    <span className="flex-1 text-sm font-bold text-white truncate">{m.name}{m.user_id === user.id && <span className="text-zinc-400 font-semibold"> (you)</span>}</span>
                     <span className="text-xs text-zinc-400">{m.count} rated</span>
-                    <span className="w-10 text-right text-sm font-extrabold" style={{ color: m.avg != null ? rc(m.avg) : "#52525b" }}>{m.avg != null ? m.avg.toFixed(1) : "—"}</span>
+                    <span className="w-10 text-right text-sm font-extrabold" style={{ color: m.avg != null ? readable(rc(m.avg)) : "#a1a1aa" }}>{m.avg != null ? m.avg.toFixed(1) : "—"}</span>
                   </div>
                 ))}
               </div>
@@ -175,11 +183,11 @@ export default function GroupPage({ params }) {
                 <Link key={m.user_id} href={m.handle ? `/u/${m.handle}` : "#"} className="flex items-center gap-3 px-3 py-2.5">
                   {m.avatar_url ? <img src={m.avatar_url} alt="" className="w-8 h-8 rounded-full object-cover" /> : <span className="w-8 h-8 rounded-full bg-zinc-800 flex items-center justify-center text-xs font-bold text-white">{m.name[0]}</span>}
                   <span className="flex-1 text-sm font-bold text-white truncate">{m.name}</span>
-                  {m.user_id === group.created_by && <span className="text-[11px] text-zinc-500">creator</span>}
+                  {m.user_id === group.created_by && <span className="text-[11px] text-zinc-400">creator</span>}
                 </Link>
               ))}
             </div>
-            <div className="text-xs text-zinc-500 mb-3">Invite code: <span className="font-mono text-zinc-300">{group.invite_code}</span></div>
+            <div className="text-xs text-zinc-400 mb-3">Invite code: <span className="font-mono text-zinc-300">{group.invite_code}</span></div>
             <button onClick={async () => { if (confirm(`Leave ${group.name}?`)) { await leaveGroup(id, user.id); router.push("/?tab=friends"); } }}
               className="w-full h-10 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 text-sm font-bold">Leave group</button>
           </div>

@@ -51,11 +51,13 @@ function shapeMatch(comp, tournament, group, league, dateStr) {
   };
 }
 
+// One tour's singles matches on a day. null (not an empty list) when the
+// scoreboard could not be read, so callers can tell "no matches" from "failed".
 async function fetchLeagueDate(league, dateStr) {
   try {
     const param = dateStr.replace(/-/g, "");
     const r = await fetch(`${ESPN_BASE}/tennis/${league}/scoreboard?dates=${param}`);
-    if (!r.ok) return [];
+    if (!r.ok) return null;
     const d = await r.json();
     const out = [];
     (d.events || []).forEach((e) => {
@@ -75,7 +77,7 @@ async function fetchLeagueDate(league, dateStr) {
       });
     });
     return out;
-  } catch (e) { return []; }
+  } catch (e) { return null; }
 }
 
 // All matches across ATP + WTA on a given YYYY-MM-DD.
@@ -83,9 +85,11 @@ async function fetchLeagueDate(league, dateStr) {
 // de-dupe by match id (first league seen wins).
 export async function fetchTennisMatches(dateStr) {
   const results = await Promise.all(TENNIS_LEAGUES.map((l) => fetchLeagueDate(l, dateStr)));
+  // Every tour failed: say so, so the page can offer a retry and not "No games found"
+  if (results.every((r) => r === null)) throw new Error("tennis scoreboard unavailable");
   const seen = new Set();
   const all = [];
-  results.flat().forEach((m) => { if (!seen.has(m.id)) { seen.add(m.id); all.push(m); } });
+  results.filter(Boolean).flat().forEach((m) => { if (!seen.has(m.id)) { seen.add(m.id); all.push(m); } });
   const rank = (m) => (m.isLive ? 0 : m.isPre ? 1 : 2);
   all.sort((a, b) => rank(a) - rank(b));
   return all;
@@ -98,7 +102,7 @@ export async function fetchTennisMatch(matchId, dateStr, league) {
   const date = dateStr || today;
   for (const l of order) {
     const matches = await fetchLeagueDate(l, date);
-    const found = matches.find((m) => m.id === String(matchId));
+    const found = (matches || []).find((m) => m.id === String(matchId));
     if (found) return found;
   }
   return null;

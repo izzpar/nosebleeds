@@ -1,7 +1,9 @@
 "use client";
 import Link from "next/link";
 import Nav from "@/components/Nav";
+import Logo from "@/components/Logo";
 import { REP, REP_TIERS } from "@/lib/reputation";
+import { readable } from "@/lib/colors";
 
 function Section({ emoji, title, children }) {
   return (
@@ -29,7 +31,7 @@ export default function AboutPage() {
       <div className="max-w-2xl mx-auto px-4 pt-5">
         {/* Hero */}
         <div className="rounded-2xl bg-gradient-to-br from-red-900/40 via-zinc-900 to-zinc-900 border border-zinc-800 p-6 mb-4 text-center">
-          <div className="text-5xl mb-2">🩸</div>
+          <div className="flex justify-center mb-2"><Logo className="w-14 h-14" /></div>
           <div className="text-2xl font-extrabold text-white">The Nosebleeds</div>
           <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto">
             Letterboxd, but for sports. Rate and review every game you watch, track your
@@ -86,15 +88,15 @@ export default function AboutPage() {
             ].map((x) => (
               <div key={x.l} className="rounded-lg bg-zinc-950 p-2">
                 <div className="text-sm font-extrabold text-white">{x.n}</div>
-                <div className="text-[8px] font-bold text-zinc-500 uppercase tracking-wide">{x.l}</div>
+                <div className="text-[8px] font-bold text-zinc-400 uppercase tracking-wide">{x.l}</div>
               </div>
             ))}
           </div>
           <p>As your Cred grows you climb the tiers — shown on your profile and next to your comments:</p>
           <div className="flex flex-wrap gap-1.5 mt-2">
             {REP_TIERS.map((t) => (
-              <span key={t.name} className="text-xs font-bold px-2.5 py-1 rounded-full" style={{ background: t.color + "22", color: t.color }}>
-                {t.emoji} {t.name} <span className="opacity-70">{t.min}+</span>
+              <span key={t.name} className="text-xs font-bold px-2.5 py-1 rounded-full" style={{ background: t.color + "22", color: readable(t.color) }}>
+                {t.emoji} {t.name} <span>{t.min}+</span>
               </span>
             ))}
           </div>
@@ -124,7 +126,7 @@ export default function AboutPage() {
           <Link href="/?tab=games" className="inline-block px-8 py-3 rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 transition-colors">
             Start rating →
           </Link>
-          <div className="text-[10px] text-zinc-600 mt-4">The Nosebleeds · made for fans who watch everything</div>
+          <div className="text-[10px] text-zinc-400 mt-4">The Nosebleeds · made for fans who watch everything</div>
         </div>
       </div>
 

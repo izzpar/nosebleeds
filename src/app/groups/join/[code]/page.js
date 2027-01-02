@@ -4,9 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/components/AuthProvider";
 import { joinGroup } from "@/lib/groups";
+import { readPendingRating, pendingGameHref, draftFromThisTab } from "@/lib/pendingRating";
 
 // Invite link. Signed out: remember the code through sign-in (AuthProvider
-// brings you back here). Signed in: join and go to the group.
+// brings you back here). Signed in: join and go to the group, or, when a guest
+// rating picked in this tab is also waiting (lib/pendingRating), on to that
+// game so it is not left behind. The group is joined either way.
 export default function JoinGroupPage({ params }) {
   const { code } = use(params);
   const router = useRouter();
@@ -15,7 +18,13 @@ export default function JoinGroupPage({ params }) {
 
   useEffect(() => {
     if (loading || !user) return;
-    joinGroup(code).then((gid) => router.replace(`/groups/${gid}`))
+    joinGroup(code)
+      .then((gid) => {
+        // Only a rating picked in this tab just now goes first. An older one
+        // left in the browser must not pull every invite link to that game.
+        const draft = readPendingRating();
+        router.replace(draft && draftFromThisTab(draft) ? pendingGameHref(draft) : `/groups/${gid}`);
+      })
       .catch((e) => setErr(/not found/i.test(e?.message || "") ? "That invite link doesn't work anymore." : "Couldn't join right now — try again in a minute."));
   }, [loading, user, code, router]);
 
