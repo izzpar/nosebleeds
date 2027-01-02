@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import Nav from "@/components/Nav";
 import { Icon } from "@/components/ui";
@@ -32,6 +32,11 @@ export default function StreakPage() {
   const [loading, setLoading] = useState(true);
   const [props, setProps] = useState([]);       // today's curated propositions
   const [myStreakPicks, setMyStreakPicks] = useState([]);
+  // "loading" until my picks have been read once, "failed" when that read did
+  // not come back. A pick is only placed from "ready": without the list there
+  // is no telling whether today already has one, and a second would be stored.
+  const [picksState, setPicksState] = useState("loading");
+  const saveOut = useRef(false); // a pick save is on its way
   const [saving, setSaving] = useState(null);
   const [toast, setToast] = useState("");
   const [checking, setChecking] = useState(false);
@@ -68,6 +73,15 @@ export default function StreakPage() {
   const sbJson = async (res) => {
     try { const d = await res.json(); return Array.isArray(d) ? d : []; }
     catch (e) { return []; }
+  };
+  // My streak picks, oldest first. Throws unless the answer is a list of rows:
+  // an error body must never be taken for "no picks".
+  const readPicks = async () => {
+    const res = await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`);
+    if (!res.ok) throw new Error(`streak picks ${res.status}`);
+    const rows = await res.json();
+    if (!Array.isArray(rows)) throw new Error("streak picks: not a list");
+    return rows;
   };
 
   // ---- Build today's prop pool across sports. Team-to-win for all; plus the
@@ -203,20 +217,28 @@ export default function StreakPage() {
 
   // ---- Load user's streak picks + settle finished ones ----
   useEffect(() => {
-    if (!user) { setMyStreakPicks([]); return; }
+    if (!user) { setMyStreakPicks([]); setPicksState("loading"); return; }
     let cancelled = false;
     async function load() {
+      let data;
       try {
-        const res = await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`);
-        const data = await sbJson(res);
-        if (cancelled) return;
-        setMyStreakPicks(data);
+        data = await readPicks();
+      } catch (e) {
+        console.error("Streak load:", e);
+        // A list read earlier (same person, session renewed) stays as it is.
+        if (!cancelled) setPicksState((s) => (s === "ready" ? s : "failed"));
+        return;
+      }
+      if (cancelled) return;
+      setMyStreakPicks(data);
+      setPicksState("ready");
+      try {
         const settled = await settleStreak(data);
         if (settled > 0 && !cancelled) {
-          const refreshed = await sbJson(await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`));
+          const refreshed = await readPicks();
           if (!cancelled) setMyStreakPicks(refreshed);
         }
-      } catch (e) { console.error("Streak load:", e); }
+      } catch (e) { console.error("Streak reload after settle:", e); } // the list above stays
     }
     load();
     return () => { cancelled = true; };
@@ -252,6 +274,14 @@ export default function StreakPage() {
   async function pickProp(prop) {
     if (!user) { setToast("Sign in to play"); setTimeout(() => setToast(""), 2000); return; }
     if (prop.date && new Date(prop.date).getTime() < Date.now()) { setToast("That game already started"); setTimeout(() => setToast(""), 2000); return; }
+    // One save at a time: a tap on another row while a save is out does not know of that pick yet.
+    if (saveOut.current) return;
+    if (picksState !== "ready") {
+      setToast(picksState === "failed" ? "Couldn't load your picks. Reload the page." : "Still loading your picks…");
+      setTimeout(() => setToast(""), 2200);
+      return;
+    }
+    saveOut.current = true;
     setSaving(prop.key);
     try {
       const body = {
@@ -276,9 +306,19 @@ export default function StreakPage() {
         res = await sbFetch(`predictions`, { method: "POST", headers: { "Prefer": "return=representation" }, body: JSON.stringify(body) });
       }
       if (res.ok) {
-        const refreshed = await sbJson(await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`));
-        setMyStreakPicks(refreshed);
+        // The pick is stored. Show it from what was sent (a new row: from what
+        // came back), so a failed reload can neither hide it nor read as a failed save.
+        const saved = todaysPick
+          ? { ...todaysPick, sport: body.sport, game_id: body.game_id, pick_type: body.pick_type, pick_value: body.pick_value, pick_label: body.pick_label, moneyline: body.moneyline, locks_at: body.locks_at, status: "pending" }
+          : (await sbJson(res))[0];
+        if (saved) setMyStreakPicks((cur) => (todaysPick ? cur.map((p) => (p.id === todaysPick.id ? saved : p)) : [...cur, saved]));
+        else setPicksState("failed"); // stored, but the row did not come back: no more picks until the list is read
         setToast(todaysPick ? "Today's pick changed" : "Locked in — good luck! 🔥");
+        try {
+          const refreshed = await readPicks();
+          setMyStreakPicks(refreshed);
+          setPicksState("ready");
+        } catch (e) { console.error("Streak reload after save:", e); }
       } else {
         console.error("Streak pick save:", res.status);
         setToast("Couldn't save your pick. Try again.");
@@ -287,6 +327,7 @@ export default function StreakPage() {
       console.error("Streak pick save:", e);
       setToast("Couldn't save your pick. Try again.");
     }
+    saveOut.current = false;
     setSaving(null);
     setTimeout(() => setToast(""), 2200);
   }
@@ -296,10 +337,9 @@ export default function StreakPage() {
     setChecking(true);
     try {
       const n = await settleStreak(myStreakPicks);
-      const res = await sbFetch(`predictions?user_id=eq.${user.id}&mode=eq.streak&order=game_date.asc&select=*`);
-      // A failed reload must not empty the list: sbJson here reads an error body as no picks.
-      if (!res.ok) throw new Error(`streak reload ${res.status}`);
-      setMyStreakPicks(await sbJson(res));
+      // A failed reload must not empty the list: readPicks throws instead.
+      setMyStreakPicks(await readPicks());
+      setPicksState("ready");
       setToast(n > 0 ? `${n} result${n === 1 ? "" : "s"} in` : "No finished games yet");
     } catch (e) {
       console.error("Streak check:", e);
@@ -334,6 +374,13 @@ export default function StreakPage() {
         <div className="rounded-xl bg-zinc-900/60 border border-zinc-800 p-3 mb-4 text-center">
           <span className="text-[11px] text-zinc-400">One pick per day across all sports. Pick a team to win — or a hot MLB hitter to get a hit. Hit it and your streak grows; miss and you're back to zero.</span>
         </div>
+
+        {user && picksState === "failed" && (
+          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 mb-4 text-center">
+            <div className="text-sm font-bold text-white">{"Couldn't load your picks"}</div>
+            <div className="text-[11px] text-zinc-400 mt-0.5">{"Your streak and today's pick may not be shown. Reload the page to try again."}</div>
+          </div>
+        )}
 
         {/* Today's pick status */}
         {hasPickedToday && (

@@ -1473,6 +1473,14 @@ export default function GamePage({ params }) {
       game_date: gameDay(g.date),
       ...updates,
     };
+    const update = (row) => sbFetch(`ratings?id=eq.${row.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        ...updates,
+        ...(g.isFinal ? { away_score: a.score, home_score: h.score } : {}),
+        ...(row.sport === sport ? {} : { sport }),
+      }),
+    });
     try {
       // Check if rating exists
       const existRes = await sbFetch(`ratings?game_id=eq.${id}&user_id=eq.${user.id}&select=id,sport`);
@@ -1485,15 +1493,7 @@ export default function GamePage({ params }) {
         // Until the final the score columns are left as they are.
         // A row saved before the sport fix can be filed under the wrong sport
         // (non-NFL games opened without ?sport= were stored as NFL): correct it here.
-        const patch = {
-          ...updates,
-          ...(g.isFinal ? { away_score: a.score, home_score: h.score } : {}),
-          ...(existing[0].sport === sport ? {} : { sport }),
-        };
-        const updRes = await sbFetch(`ratings?id=eq.${existing[0].id}`, {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        });
+        const updRes = await update(existing[0]);
         if (!updRes.ok) return fail("update", updRes.status, (await updRes.text()).substring(0, 200));
       } else {
         const insRes = await sbFetch(`ratings`, {
@@ -1501,7 +1501,15 @@ export default function GamePage({ params }) {
           headers: { "Prefer": "return=representation" },
           body: JSON.stringify(base),
         });
-        if (!insRes.ok) return fail("insert", insRes.status, (await insRes.text()).substring(0, 200));
+        if (insRes.status === 409) {
+          // The row appeared after the lookup: another control tapped a moment
+          // ago, or another tab. The database keeps one row per person and
+          // game, so this save goes onto that row instead of being lost.
+          const againRes = await sbFetch(`ratings?game_id=eq.${id}&user_id=eq.${user.id}&select=id,sport`);
+          const row = againRes.ok ? (await sbJson(againRes))[0] : null;
+          const updRes = row ? await update(row) : null;
+          if (!updRes?.ok) return fail("insert refused, update", againRes.status, updRes?.status);
+        } else if (!insRes.ok) return fail("insert", insRes.status, (await insRes.text()).substring(0, 200));
       }
       setSaveStatus(successLabel);
       return true;

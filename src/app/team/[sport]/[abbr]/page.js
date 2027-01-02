@@ -151,7 +151,7 @@ export default function TeamPage({ params }) {
                 <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Games</div>
               </div>
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
-                <div className="text-2xl font-extrabold" style={{ color: readable(rc(parseFloat(overallAvg))) }}>{overallAvg}</div>
+                <div className="text-2xl font-extrabold" style={{ color: readable(avgColor(overallAvg)) }}>{overallAvg}</div>
                 <div className="text-[10px] font-bold text-zinc-400 tracking-widest uppercase">Avg</div>
               </div>
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3 text-center">
